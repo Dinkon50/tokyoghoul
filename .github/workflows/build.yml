@@ -1,54 +1,14 @@
 name: Сборка мода
-
-on:
-  push:
-  pull_request:
-  workflow_dispatch:
-
-# Нужно, чтобы выложить готовый .jar на страницу Releases
-permissions:
-  contents: write
-
+on: [push, workflow_dispatch]
 jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - name: Скачать код
-        uses: actions/checkout@v4
-
-      - name: Поставить Java 17
-        uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: 17
-
-      - name: Поставить Gradle 8.1.1
-        uses: gradle/actions/setup-gradle@v3
-        with:
-          gradle-version: 8.1.1
-
-      - name: Собрать мод
-        run: gradle build --no-daemon
-
-      - name: Узнать версию мода
-        id: ver
-        run: echo "version=$(grep '^mod_version=' gradle.properties | cut -d= -f2 | tr -d '[:space:]')" >> "$GITHUB_OUTPUT"
-
-      # Artifacts: GitHub всегда скачивает это как .zip. Его нужно распаковать, внутри лежит .jar.
-      - name: Сохранить готовый мод
-        uses: actions/upload-artifact@v4
-        with:
-          name: tokyoghoulrpg-mod
-          path: build/libs/*.jar
-
-      # Releases: тот же .jar, но скачивается сразу как .jar, без архива.
-      # Если этот шаг не получится, сборка всё равно зелёная, а мод есть в Artifacts.
-      - name: Выложить .jar в Releases
-        if: github.event_name != 'pull_request'
-        continue-on-error: true
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: v${{ steps.ver.outputs.version }}-build${{ github.run_number }}
-          name: Tokyo Ghoul RPG ${{ steps.ver.outputs.version }} (сборка ${{ github.run_number }})
-          body: "Положи tokyoghoulrpg-${{ steps.ver.outputs.version }}.jar в папку mods вместе с GeckoLib 4.4.9 или новее (Forge 1.20.1). Сам файл не переименовывай и не распаковывай."
-          files: build/libs/*.jar
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: 17 }
+      - uses: gradle/actions/setup-gradle@v3
+        with: { gradle-version: 8.1.1 }
+      - run: gradle build --no-daemon
+      - uses: actions/upload-artifact@v4
+        with: { name: animerpg-mod, path: build/libs/*.jar }

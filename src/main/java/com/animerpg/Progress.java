@@ -1,0 +1,75 @@
+package com.animerpg;
+
+import net.minecraft.nbt.CompoundTag;
+import net.minecraft.network.chat.Component;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.sounds.SoundEvents;
+import net.minecraft.world.entity.ai.attributes.Attribute;
+import net.minecraft.world.entity.ai.attributes.AttributeInstance;
+import net.minecraft.world.entity.ai.attributes.AttributeModifier;
+import net.minecraft.world.entity.ai.attributes.Attributes;
+import net.minecraft.world.entity.player.Player;
+import net.minecraftforge.event.entity.living.LivingDeathEvent;
+import net.minecraftforge.event.entity.living.LivingHurtEvent;
+import net.minecraftforge.eventbus.api.SubscribeEvent;
+import net.minecraftforge.fml.common.Mod;
+
+import java.util.UUID;
+
+/** Опыт, уровни и характеристики персонажа. */
+@Mod.EventBusSubscriber(modid = AnimeRpg.ID)
+public class Progress {
+    private static final UUID HEALTH = UUID.fromString("6c1f0a52-8f0e-4d55-9f55-1a2b3c4d5e01");
+    private static final UUID SPEED = UUID.fromString("6c1f0a52-8f0e-4d55-9f55-1a2b3c4d5e02");
+
+    public static void upgrade(ServerPlayer p, int stat) {
+        if (p == null || stat < 0 || stat > 3) return;
+        CompoundTag data = Data.get(p);
+        if (Data.points(data) <= 0 || data.getInt("stat" + stat) >= Data.STAT_CAP) return;
+        data.putInt("stat" + stat, data.getInt("stat" + stat) + 1);
+        apply(p);
+        Net.sync(p);
+    }
+
+    static void apply(ServerPlayer p) {
+        CompoundTag data = Data.get(p);
+        set(p, Attributes.MAX_HEALTH, HEALTH, data.getInt("stat0"), AttributeModifier.Operation.ADDITION);
+        set(p, Attributes.MOVEMENT_SPEED, SPEED, 0.01 * data.getInt("stat2"), AttributeModifier.Operation.MULTIPLY_BASE);
+        if (p.getHealth() > p.getMaxHealth()) p.setHealth(p.getMaxHealth());
+    }
+
+    private static void set(ServerPlayer p, Attribute attribute, UUID id, double amount, AttributeModifier.Operation op) {
+        AttributeInstance instance = p.getAttribute(attribute);
+        if (instance == null) return;
+        AttributeModifier old = instance.getModifier(id);
+        if (old != null && old.getAmount() == amount) return;
+        instance.removeModifier(id);
+        if (amount != 0) instance.addPermanentModifier(new AttributeModifier(id, "animerpg", amount, op));
+    }
+
+    @SubscribeEvent
+    public static void strength(LivingHurtEvent event) {
+        if (event.getSource().getEntity() instanceof ServerPlayer p) {
+            event.setAmount(event.getAmount() * (1 + 0.02F * Data.get(p).getInt("stat1")));
+        }
+    }
+
+    @SubscribeEvent
+    public static void kill(LivingDeathEvent event) {
+        if (!(event.getSource().getEntity() instanceof ServerPlayer p) || event.getEntity() instanceof Player) return;
+        CompoundTag data = Data.get(p);
+        int level = data.getInt("level");
+        if (level >= 50) return;
+        // Чем крепче моб, тем больше опыта
+        int xp = data.getInt("xp") + Math.max(1, (int) (event.getEntity().getMaxHealth() / 2));
+        while (level < 50 && xp >= Data.xpNeed(level)) {
+            xp -= Data.xpNeed(level);
+            level++;
+            p.displayClientMessage(Component.literal("Новый уровень: " + level + "! Открой меню (B)"), false);
+            p.playNotifySound(SoundEvents.PLAYER_LEVELUP, p.getSoundSource(), 1, 1);
+        }
+        data.putInt("level", level);
+        data.putInt("xp", xp);
+        Net.sync(p);
+    }
+}

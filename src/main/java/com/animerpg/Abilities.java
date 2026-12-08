@@ -1,0 +1,506 @@
+package com.animerpg;
+
+import net.minecraft.core.particles.ParticleOptions;
+import net.minecraft.core.particles.ParticleTypes;
+import net.minecraft.network.chat.Component;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.sounds.SoundEvent;
+import net.minecraft.sounds.SoundEvents;
+import net.minecraft.sounds.SoundSource;
+import net.minecraft.world.effect.MobEffect;
+import net.minecraft.world.effect.MobEffectInstance;
+import net.minecraft.world.effect.MobEffects;
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.entity.decoration.ArmorStand;
+import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.entity.projectile.Projectile;
+import net.minecraft.world.entity.projectile.ProjectileUtil;
+import net.minecraft.world.level.ClipContext;
+import net.minecraft.world.phys.AABB;
+import net.minecraft.world.phys.EntityHitResult;
+import net.minecraft.world.phys.Vec3;
+
+import java.util.*;
+
+public class Abilities {
+    /** Действие, которое длится несколько тиков. */
+    abstract static class Task {
+        final ServerPlayer owner;
+        final ServerLevel level;
+        final int life;
+        int age;
+
+        Task(ServerPlayer owner, int life) {
+            this.owner = owner;
+            this.level = owner.serverLevel();
+            this.life = life;
+        }
+
+        abstract void tick();
+
+        void end() {}
+    }
+
+    static final List<Task> TASKS = new ArrayList<>();
+    static final Set<UUID> FROZEN = new HashSet<>();
+    static final Set<UUID> SLOWED = new HashSet<>();
+
+    static void serverTick() {
+        FROZEN.clear();
+        SLOWED.clear();
+        for (Task t : new ArrayList<>(TASKS)) {
+            boolean gone = t.owner.isRemoved() || !t.owner.isAlive() || t.owner.serverLevel() != t.level;
+            if (gone || t.age >= t.life) {
+                TASKS.remove(t);
+                t.end();
+            } else {
+                t.tick();
+                t.age++;
+            }
+        }
+    }
+
+    static void stopAll() {
+        TASKS.forEach(Task::end);
+        TASKS.clear();
+        FROZEN.clear();
+        SLOWED.clear();
+    }
+
+    static <T extends Task> T find(ServerPlayer p, Class<T> type) {
+        for (Task t : TASKS) if (t.owner == p && type.isInstance(t)) return type.cast(t);
+        return null;
+    }
+
+    // ---------- помощники ----------
+
+    static boolean canHit(ServerPlayer p, Entity e) {
+        if (e == p || !(e instanceof LivingEntity living) || !living.isAlive() || e instanceof ArmorStand) return false;
+        return !(e instanceof Player other) || (!other.isCreative() && !other.isSpectator() && p.canHarmPlayer(other));
+    }
+
+    static List<LivingEntity> around(ServerPlayer p, Vec3 c, double r) {
+        return p.serverLevel().getEntitiesOfClass(LivingEntity.class, new AABB(c, c).inflate(r + 1),
+                e -> canHit(p, e) && e.getBoundingBox().getCenter().distanceTo(c) <= r);
+    }
+
+    /** Первое живое существо на линии взгляда (стены мешают). */
+    static LivingEntity look(ServerPlayer p, double range) {
+        Vec3 from = p.getEyePosition();
+        Vec3 to = p.level().clip(new ClipContext(from, from.add(p.getLookAngle().scale(range)),
+                ClipContext.Block.COLLIDER, ClipContext.Fluid.NONE, p)).getLocation();
+        EntityHitResult hit = ProjectileUtil.getEntityHitResult(p, from, to,
+                p.getBoundingBox().expandTowards(to.subtract(from)).inflate(1), e -> canHit(p, e), from.distanceToSqr(to));
+        return hit == null ? null : (LivingEntity) hit.getEntity();
+    }
+
+    static void hit(ServerPlayer p, LivingEntity target, float damage) {
+        target.invulnerableTime = 0;
+        target.hurt(p.damageSources().playerAttack(p), damage);
+    }
+
+    static void push(LivingEntity target, Vec3 dir, double power) {
+        target.setDeltaMovement(target.getDeltaMovement().add(dir.x * power, 0.35 + dir.y * power, dir.z * power));
+        target.hurtMarked = true;
+    }
+
+    static void particles(ServerLevel level, ParticleOptions type, Vec3 at, int count, double spread, double speed) {
+        level.sendParticles(type, at.x, at.y, at.z, count, spread, spread, spread, speed);
+    }
+
+    static void sound(ServerPlayer p, SoundEvent sound, float volume, float pitch) {
+        p.level().playSound(null, p.getX(), p.getY(), p.getZ(), sound, SoundSource.PLAYERS, volume, pitch);
+    }
+
+    static void effect(LivingEntity e, MobEffect effect, int ticks, int power) {
+        e.addEffect(new MobEffectInstance(effect, ticks, power, false, false, true));
+    }
+
+    static void fx(ServerPlayer p, int type, Vec3 at, float radius, int ticks) {
+        Net.fx(p, new Net.Fx(type, at, p.getLookAngle(), radius, ticks, p.getId()));
+    }
+
+    // ---------- обычные способности ----------
+
+    /** true — способность сработала, можно списывать Ауру. */
+    static boolean normal(ServerPlayer p, Data.Ability a) {
+        Vec3 eye = p.getEyePosition();
+        Vec3 look = p.getLookAngle();
+        switch (a) {
+            case TELEPORT -> {
+                return teleport(p);
+            }
+            case SHIELD -> {
+                TASKS.add(new Shield(p));
+                sound(p, SoundEvents.BEACON_ACTIVATE, 1, 1.6F);
+            }
+            case SLASH -> {
+                Set<LivingEntity> targets = new HashSet<>();
+                for (double d = 1; d <= 12; d++) targets.addAll(around(p, eye.add(look.scale(d)), 1.8));
+                targets.stream().filter(p::hasLineOfSight).forEach(t -> hit(p, t, 8));
+                fx(p, Net.SLASH, eye.add(look.scale(5)), 5, 8);
+                sound(p, SoundEvents.PLAYER_ATTACK_SWEEP, 1, 0.6F);
+            }
+            case PUNCH -> {
+                LivingEntity t = look(p, 4.5);
+                if (t == null) return false;
+                hit(p, t, 12);
+                push(t, look, 1.8);
+                particles(p.serverLevel(), ParticleTypes.EXPLOSION, t.getEyePosition(), 3, 0.4, 0);
+                sound(p, SoundEvents.GENERIC_EXPLODE, 0.7F, 1.6F);
+            }
+            case BITE -> {
+                LivingEntity t = look(p, 3.5);
+                if (t == null) return false;
+                hit(p, t, 7);
+                p.heal(4);
+                particles(p.serverLevel(), ParticleTypes.DAMAGE_INDICATOR, t.getEyePosition(), 12, 0.3, 0.2);
+                sound(p, SoundEvents.PLAYER_ATTACK_CRIT, 1, 0.7F);
+            }
+            case SHARDS -> TASKS.add(new Shards(p));
+            case CLONES -> TASKS.add(new Clones(p));
+            case RASENGAN -> {
+                p.setDeltaMovement(look.x * 1.4, 0.2, look.z * 1.4);
+                p.hurtMarked = true;
+                TASKS.add(new Rasengan(p));
+                sound(p, SoundEvents.BEACON_POWER_SELECT, 1, 1.8F);
+            }
+            default -> {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /** Переносит вперёд по взгляду, но не сквозь стены. */
+    private static boolean teleport(ServerPlayer p) {
+        Vec3 look = p.getLookAngle();
+        double max = p.pick(16, 1.0F, false).getLocation().distanceTo(p.getEyePosition());
+        for (double d = max; d >= 1; d -= 0.5) {
+            Vec3 step = look.scale(d);
+            if (p.level().noCollision(p, p.getBoundingBox().move(step))) {
+                Vec3 to = p.position().add(step);
+                particles(p.serverLevel(), ParticleTypes.REVERSE_PORTAL, p.position().add(0, 1, 0), 60, 0.4, 0.1);
+                p.stopRiding();
+                p.teleportTo(to.x, to.y, to.z);
+                p.fallDistance = 0;
+                particles(p.serverLevel(), ParticleTypes.END_ROD, to.add(0, 1, 0), 30, 0.3, 0.1);
+                sound(p, SoundEvents.ENDERMAN_TELEPORT, 0.8F, 1.4F);
+                return true;
+            }
+        }
+        return false;
+    }
+
+    static class Shield extends Task {
+        Shield(ServerPlayer p) { super(p, 100); }
+
+        @Override
+        void tick() {
+            for (Projectile pr : level.getEntitiesOfClass(Projectile.class, owner.getBoundingBox().inflate(2.5))) {
+                if (pr.getOwner() != owner) pr.setDeltaMovement(Vec3.ZERO);
+            }
+            for (int i = 0; i < 6; i++) {
+                double a = age * 0.3 + i * Math.PI / 3;
+                particles(level, ParticleTypes.END_ROD, owner.position().add(Math.cos(a) * 1.2, 1 + Math.sin(a * 2) * 0.6, Math.sin(a) * 1.2), 1, 0, 0);
+            }
+        }
+    }
+
+    static class Shards extends Task {
+        Shards(ServerPlayer p) { super(p, 60); }
+
+        @Override
+        void tick() {
+            if (age % 3 != 0) return;
+            Vec3 look = owner.getLookAngle();
+            for (double d = 1.5; d < 14; d += 1.2) {
+                particles(level, ParticleTypes.CRIT, owner.getEyePosition().add(look.scale(d)), 1, 0.15, 0);
+            }
+            LivingEntity t = look(owner, 20);
+            if (t != null) hit(owner, t, 2);
+            sound(owner, SoundEvents.ARROW_SHOOT, 0.5F, 1.8F);
+        }
+    }
+
+    static class Clones extends Task {
+        Clones(ServerPlayer p) { super(p, 160); }
+
+        @Override
+        void tick() {
+            if (age % 20 != 0) return;
+            around(owner, owner.position(), 8).stream().limit(3).forEach(t -> {
+                particles(level, ParticleTypes.POOF, t.position().add(0.8, 1, 0), 20, 0.3, 0.03);
+                particles(level, ParticleTypes.SWEEP_ATTACK, t.getEyePosition(), 1, 0, 0);
+                hit(owner, t, 3);
+            });
+        }
+    }
+
+    static class Rasengan extends Task {
+        private boolean done;
+
+        Rasengan(ServerPlayer p) { super(p, 15); }
+
+        @Override
+        void tick() {
+            if (done) return;
+            Vec3 at = owner.getEyePosition().add(owner.getLookAngle().scale(1.3));
+            particles(level, ParticleTypes.SOUL_FIRE_FLAME, at, 15, 0.2, 0.02);
+            List<LivingEntity> targets = around(owner, at, 2);
+            if (targets.isEmpty()) return;
+            targets.forEach(t -> {
+                hit(owner, t, 10);
+                push(t, owner.getLookAngle(), 1.2);
+            });
+            particles(level, ParticleTypes.FLASH, at, 1, 0, 0);
+            sound(owner, SoundEvents.GENERIC_EXPLODE, 0.8F, 1.4F);
+            done = true;
+        }
+    }
+
+    /** Область замедления: повторное нажатие выключает, откат равен времени работы. */
+    static class SlowArea extends Task {
+        private final double radius;
+        private final Map<Projectile, Vec3> shots = new HashMap<>();
+
+        SlowArea(ServerPlayer p) {
+            super(p, 1200);
+            // В одиночной игре замедляется всё вокруг, на сервере только область
+            radius = p.server.isSingleplayer() && p.server.getPlayerCount() == 1 ? 96 : 12;
+        }
+
+        @Override
+        void tick() {
+            for (LivingEntity e : level.getEntitiesOfClass(LivingEntity.class, owner.getBoundingBox().inflate(radius))) {
+                if (e instanceof Player) {
+                    effect(e, MobEffects.MOVEMENT_SLOWDOWN, 5, 2);
+                    effect(e, MobEffects.SLOW_FALLING, 5, 0);
+                    effect(e, MobEffects.DIG_SLOWDOWN, 5, 1);
+                } else {
+                    SLOWED.add(e.getUUID());
+                }
+            }
+            for (Projectile pr : level.getEntitiesOfClass(Projectile.class, owner.getBoundingBox().inflate(radius))) {
+                if (shots.containsKey(pr)) continue;
+                shots.put(pr, pr.getDeltaMovement());
+                pr.setDeltaMovement(pr.getDeltaMovement().scale(0.25));
+                pr.setNoGravity(true);
+                pr.hurtMarked = true;
+            }
+            if (age % 5 == 0 && radius < 20) {
+                for (int i = 0; i < 40; i++) {
+                    double a = i * Math.PI / 20;
+                    particles(level, ParticleTypes.ENCHANT, owner.position().add(Math.cos(a) * radius, 1, Math.sin(a) * radius), 2, 0.1, 0);
+                }
+            }
+        }
+
+        @Override
+        void end() {
+            shots.forEach((pr, v) -> {
+                pr.setNoGravity(false);
+                pr.setDeltaMovement(v);
+                pr.hurtMarked = true;
+            });
+            Data.get(owner).putLong("cd" + Data.Ability.SLOW_AREA.ordinal(), level.getGameTime() + age);
+        }
+    }
+
+    // ---------- ультимейты ----------
+
+    static void ult(ServerPlayer p, Data.Ability a) {
+        switch (a) {
+            case VOID -> {
+                TASKS.add(new Domain(p, true));
+                fx(p, Net.VOID, p.position(), 12, 160);
+                sound(p, SoundEvents.END_PORTAL_SPAWN, 1.5F, 0.7F);
+            }
+            case SHRINE -> {
+                TASKS.add(new Domain(p, false));
+                fx(p, Net.SHRINE, p.position(), 16, 160);
+                sound(p, SoundEvents.WITHER_SPAWN, 1.2F, 0.6F);
+            }
+            case TIME_STOP -> {
+                TASKS.add(new TimeStop(p));
+                fx(p, Net.TIME, p.position(), 48, 100);
+                sound(p, SoundEvents.BELL_RESONATE, 2, 0.5F);
+            }
+            case SERIOUS_PUNCH -> {
+                TASKS.add(new SeriousPunch(p));
+                fx(p, Net.PUNCH, p.getEyePosition(), 30, 70);
+                sound(p, SoundEvents.BEACON_ACTIVATE, 2, 0.5F);
+            }
+            case SUSANOO -> {
+                TASKS.add(new Susanoo(p));
+                fx(p, Net.SUSANOO, p.position(), 7, 300);
+                sound(p, SoundEvents.TRIDENT_THUNDER, 2, 0.6F);
+            }
+            default -> {}
+        }
+    }
+
+    static class Domain extends Task {
+        private final boolean voidDomain;
+        private final Vec3 center;
+
+        Domain(ServerPlayer p, boolean voidDomain) {
+            super(p, 160);
+            this.voidDomain = voidDomain;
+            this.center = p.position();
+        }
+
+        @Override
+        void tick() {
+            if (voidDomain) {
+                for (LivingEntity t : around(owner, center, 12)) {
+                    FROZEN.add(t.getUUID());
+                    if (age % 20 == 0) hit(owner, t, 2);
+                }
+                particles(level, ParticleTypes.END_ROD, center.add(0, 5, 0), 12, 5, 0.01);
+            } else {
+                if (age % 10 == 0) {
+                    for (LivingEntity t : around(owner, center, 16)) {
+                        hit(owner, t, 4);
+                        particles(level, ParticleTypes.SWEEP_ATTACK, t.getEyePosition(), 3, 0.5, 0);
+                    }
+                    sound(owner, SoundEvents.PLAYER_ATTACK_SWEEP, 1.5F, 0.5F);
+                }
+                particles(level, ParticleTypes.FLAME, center.add(0, 0.2, 0), 25, 7, 0.01);
+            }
+        }
+    }
+
+    static class TimeStop extends Task {
+        private final Map<Entity, Vec3[]> held = new HashMap<>(); // место и скорость
+
+        TimeStop(ServerPlayer p) { super(p, 100); }
+
+        @Override
+        void tick() {
+            for (Entity e : level.getEntities(owner, owner.getBoundingBox().inflate(48))) {
+                if (e instanceof Projectile || canHit(owner, e)) {
+                    held.putIfAbsent(e, new Vec3[]{e.position(), e.getDeltaMovement()});
+                }
+            }
+            held.forEach((e, v) -> {
+                if (e.isRemoved()) return;
+                if (e instanceof LivingEntity) {
+                    FROZEN.add(e.getUUID());
+                    if (e instanceof ServerPlayer other) {
+                        other.connection.teleport(v[0].x, v[0].y, v[0].z, other.getYRot(), other.getXRot());
+                    }
+                } else {
+                    e.setPos(v[0]);
+                    e.setDeltaMovement(Vec3.ZERO);
+                    e.setNoGravity(true);
+                }
+            });
+        }
+
+        @Override
+        void end() {
+            held.forEach((e, v) -> {
+                if (e instanceof Projectile) {
+                    e.setNoGravity(false);
+                    e.setDeltaMovement(v[1]);
+                    e.hurtMarked = true;
+                }
+            });
+            sound(owner, SoundEvents.BEACON_DEACTIVATE, 2, 0.6F);
+        }
+    }
+
+    static class SeriousPunch extends Task {
+        SeriousPunch(ServerPlayer p) { super(p, 40); }
+
+        @Override
+        void tick() {
+            if (age < 30) { // замах
+                particles(level, ParticleTypes.END_ROD, owner.getEyePosition().add(owner.getLookAngle()), 8, 1.2, -0.1);
+                return;
+            }
+            if (age != 30) return;
+            Vec3 eye = owner.getEyePosition();
+            Vec3 look = owner.getLookAngle();
+            Set<LivingEntity> targets = new HashSet<>();
+            for (double d = 2; d <= 30; d += 2) {
+                Vec3 at = eye.add(look.scale(d));
+                targets.addAll(around(owner, at, 2 + d * 0.2));
+                particles(level, ParticleTypes.EXPLOSION_EMITTER, at, 1, 0, 0);
+                particles(level, ParticleTypes.CLOUD, at, 25, 1 + d * 0.1, 0.4);
+            }
+            targets.forEach(t -> {
+                hit(owner, t, 60);
+                push(t, look, 3);
+            });
+            sound(owner, SoundEvents.GENERIC_EXPLODE, 3, 0.5F);
+            sound(owner, SoundEvents.LIGHTNING_BOLT_THUNDER, 3, 0.7F);
+        }
+    }
+
+    static class Susanoo extends Task {
+        Susanoo(ServerPlayer p) { super(p, 300); }
+
+        @Override
+        void tick() {
+            effect(owner, MobEffects.DAMAGE_RESISTANCE, 5, 2);
+            particles(level, ParticleTypes.WITCH, owner.position().add(0, 2, 0), 8, 1.2, 0);
+            if (age % 30 != 15) return;
+            for (LivingEntity t : around(owner, owner.position(), 7)) {
+                hit(owner, t, 12);
+                push(t, t.position().subtract(owner.position()).normalize(), 1);
+            }
+            sound(owner, SoundEvents.PLAYER_ATTACK_SWEEP, 2, 0.4F);
+        }
+    }
+
+    // ---------- тетрадь смерти ----------
+
+    static class Death extends Task {
+        final LivingEntity target;
+        boolean cancelled;
+
+        Death(ServerPlayer p, LivingEntity target) {
+            super(p, 800); // 40 секунд
+            this.target = target;
+        }
+
+        @Override
+        void tick() {
+            if (age % 20 == 0 && target instanceof ServerPlayer victim) {
+                victim.displayClientMessage(Component.literal("Твоё имя записано: " + (life - age) / 20
+                        + " сек. Ударь " + owner.getName().getString() + ", чтобы отменить"), true);
+            }
+        }
+
+        @Override
+        void end() {
+            if (cancelled || age < life || !target.isAlive()) return;
+            boolean strong = target instanceof ServerPlayer victim
+                    ? Data.get(victim).getInt("level") >= 40
+                    : target.getMaxHealth() >= 101;
+            float left = strong ? target.getHealth() - target.getMaxHealth() / 2 : 0;
+            if (left > 0) {
+                target.setHealth(left);
+            } else {
+                target.hurt(target.damageSources().genericKill(), Float.MAX_VALUE);
+            }
+        }
+    }
+
+    static boolean write(ServerPlayer p, UUID id) {
+        if (!Data.get(p).getCompound("seen").getBoolean(id.toString())) return false;
+        for (ServerLevel level : p.server.getAllLevels()) {
+            if (level.getEntity(id) instanceof LivingEntity t && canHit(p, t)) {
+                TASKS.add(new Death(p, t));
+                fx(p, Net.NOTE, p.position(), 1, 60);
+                sound(p, SoundEvents.BOOK_PAGE_TURN, 1, 0.5F);
+                return true;
+            }
+        }
+        return false;
+    }
+}
