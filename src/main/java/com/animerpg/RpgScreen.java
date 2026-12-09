@@ -18,6 +18,9 @@ public class RpgScreen extends Screen {
     private static final String[] BONUS = {"+1 HP", "+2% урона", "+1% бега", "+5 Ауры"};
     private static final int[] COLORS = {0xFFE5484D, 0xFFFF9F1C, 0xFF3DDC97, 0xFF8A5CFF};
 
+    private int tab; // 0 — персонаж, 1 — способности
+    private Data.Ability held;
+
     public RpgScreen() {
         super(Component.literal("Персонаж"));
     }
@@ -28,6 +31,36 @@ public class RpgScreen extends Screen {
 
     private static boolean inside(double mx, double my, int x, int y, int w, int h) {
         return mx >= x && mx < x + w && my >= y && my < y + h;
+    }
+
+    private static void icon(GuiGraphics g, Data.Ability a, int x, int y, int size) {
+        ResourceLocation image = new ResourceLocation(AnimeRpg.ID, "textures/gui/abilities/" + a.name().toLowerCase(Locale.ROOT) + ".png");
+        g.blit(image, x, y, size, size, 0, 0, 64, 64, 64, 64);
+    }
+
+    /** Место значка способности в списке: ряд по типу, колонка по порядку. */
+    private int[] gridPos(Data.Ability a) {
+        int column = 0;
+        for (Data.Ability other : Data.Ability.values()) {
+            if (other == a) break;
+            if (other.type == a.type) column++;
+        }
+        int row = a.type == Data.Type.ULT ? 0 : a.type == Data.Type.NORMAL ? 1 : 2;
+        return new int[]{left() + 14 + column * 29, top() + 33 + row * 40};
+    }
+
+    private Data.Ability abilityAt(double mx, double my) {
+        for (Data.Ability a : Data.Ability.values()) {
+            if (a == Data.Ability.NONE) continue;
+            int[] p = gridPos(a);
+            if (inside(mx, my, p[0], p[1], 24, 24)) return a;
+        }
+        return null;
+    }
+
+    private int slotAt(double mx, double my) {
+        for (int i = 0; i < 6; i++) if (inside(mx, my, slotX(i), top() + 167, 36, 36)) return i;
+        return -1;
     }
 
     private static void frame(GuiGraphics g, int x, int y, int w, int h, int border) {
@@ -51,15 +84,24 @@ public class RpgScreen extends Screen {
         }
 
         g.drawString(font, "УРОВЕНЬ " + level, x + 10, y + 9, 0xFFD76A);
-        String free = "Очки: " + points;
-        g.drawString(font, free, x + W - 10 - font.width(free), y + 9, points > 0 ? 0x7CFF9A : 0x888888);
+        String free = "Очки: " + (tab == 0 ? points : Data.skillPoints(data));
+        if (tab == 0) g.drawString(font, free, x + W - 10 - font.width(free), y + 9, points > 0 ? 0x7CFF9A : 0x888888);
+        for (int t = 0; t < 2; t++) {
+            int tx = x + 88 + t * 72;
+            frame(g, tx, y + 5, 68, 14, tab == t ? 0xFFFFD76A : 0xFF4A3A6E);
+            g.drawCenteredString(font, t == 0 ? "Персонаж" : "Умения", tx + 34, y + 8, tab == t ? 0xFFD76A : 0xAAAAAA);
+        }
+        if (tab == 1) {
+            abilities(g, data, mouseX, mouseY);
+            return;
+        }
 
         // Полоса опыта
         int need = Data.xpNeed(level);
-        int fill = level >= 50 ? W - 20 : (W - 20) * Math.min(need, data.getInt("xp")) / need;
+        int fill = level >= Data.MAX_LEVEL ? W - 20 : (W - 20) * Math.min(need, data.getInt("xp")) / need;
         frame(g, x + 10, y + 21, W - 20, 9, 0xFF5A4A2A);
         g.fillGradient(x + 10, y + 21, x + 10 + fill, y + 30, 0xFFFFE08A, 0xFFC8860A);
-        g.drawCenteredString(font, level >= 50 ? "МАКСИМУМ" : data.getInt("xp") + " / " + need + " опыта", x + W / 2, y + 22, 0xFFFFFF);
+        g.drawCenteredString(font, level >= Data.MAX_LEVEL ? "МАКСИМУМ" : data.getInt("xp") + " / " + need + " опыта", x + W / 2, y + 22, 0xFFFFFF);
 
         // Персонаж
         frame(g, x + 10, y + 38, 82, 108, 0xFF4A3A6E);
@@ -77,7 +119,7 @@ public class RpgScreen extends Screen {
             g.drawString(font, NAMES[i] + " " + value, rx + 8, ry + 4, 0xFFFFFF);
             g.drawString(font, BONUS[i], rx + 168 - font.width(BONUS[i]), ry + 4, 0x9990B0);
             for (int p = 0; p < Data.STAT_CAP; p++) {
-                g.fill(rx + 8 + p * 8, ry + 16, rx + 14 + p * 8, ry + 20, p < value ? COLORS[i] : 0xFF2A2340);
+                g.fill(rx + 8 + p * 6, ry + 16, rx + 12 + p * 6, ry + 20, p < value ? COLORS[i] : 0xFF2A2340);
             }
             boolean can = points > 0 && value < Data.STAT_CAP;
             boolean hover = can && inside(mouseX, mouseY, rx + 176, ry + 3, 18, 18);
@@ -85,6 +127,36 @@ public class RpgScreen extends Screen {
             g.drawCenteredString(font, "+", rx + 185, ry + 8, can ? 0xFFFFFF : 0x555555);
         }
 
+        // Навыки движения за очки способностей
+        g.drawString(font, "НАВЫКИ   очки способностей: " + Data.skillPoints(data), x + 14, y + 154, 0xFFD76A);
+        for (int i = 0; i < 2; i++) {
+            int cx = x + 12 + i * 146;
+            boolean owned = data.getBoolean(i == 0 ? "dash" : "djump");
+            int cost = i == 0 ? Data.DASH_COST : Data.JUMP_COST;
+            boolean can = !owned && Data.skillPoints(data) >= cost;
+            frame(g, cx, y + 167, 140, 36, owned ? 0xFF3DDC97 : can ? 0xFFFFD76A : 0xFF444444);
+            g.drawString(font, i == 0 ? "Рывок (H)" : "Двойной прыжок", cx + 8, y + 173, 0xFFFFFF);
+            g.drawString(font, owned ? "изучено" : "изучить: " + cost + " очка", cx + 8, y + 187, owned ? 0x3DDC97 : can ? 0xFFD76A : 0x777777);
+        }
+    }
+
+    private void abilities(GuiGraphics g, CompoundTag data, int mouseX, int mouseY) {
+        int x = left(), y = top();
+        Component tip = null;
+        g.drawString(font, "Ультимейты", x + 14, y + 23, 0xFFC83D);
+        g.drawString(font, "Обычные", x + 14, y + 63, 0x8A5CFF);
+        g.drawString(font, "Пассивные", x + 14, y + 103, 0x3DDC97);
+        for (Data.Ability a : Data.Ability.values()) {
+            if (a == Data.Ability.NONE) continue;
+            int[] p = gridPos(a);
+            boolean known = Data.learned(data, a);
+            boolean hover = inside(mouseX, mouseY, p[0], p[1], 24, 24);
+            frame(g, p[0], p[1], 24, 24, a == held ? 0xFFFFFFFF : hover ? 0xFFFFD76A : known ? 0xFF6A58A0 : 0xFF333333);
+            icon(g, a, p[0] + 1, p[1] + 1, 22);
+            if (!known) g.fill(p[0], p[1], p[0] + 24, p[1] + 24, 0xD0000000);
+            if (hover) tip = Component.literal(a.title + (known ? "" : " (не изучено)"));
+        }
+        g.drawString(font, "Перетащи в ячейку. ПКМ по ячейке — убрать", x + 14, y + 141, 0x9990B0);
         // Ячейки способностей
         g.drawString(font, "УЛЬТА", x + 14, y + 154, 0xFFC83D);
         g.drawString(font, "ОБЫЧНЫЕ", slotX(1), y + 154, 0x8A5CFF);
@@ -98,27 +170,59 @@ public class RpgScreen extends Screen {
             frame(g, sx, sy, 36, 36, hover && open ? 0xFFFFFFFF : color);
             Data.Ability a = Data.inSlot(data, i);
             if (open && a != Data.Ability.NONE) {
-                ResourceLocation icon = new ResourceLocation(AnimeRpg.ID, "textures/gui/abilities/" + a.name().toLowerCase(Locale.ROOT) + ".png");
-                g.blit(icon, sx + 2, sy + 2, 32, 32, 0, 0, 64, 64, 64, 64);
+                icon(g, a, sx + 2, sy + 2, 32);
             } else {
                 g.drawCenteredString(font, open ? "+" : "ур. " + Data.UNLOCK[i], sx + 18, sy + 14, 0x888888);
             }
             if (hover) tip = Component.literal(!open ? "Откроется на " + Data.UNLOCK[i] + " уровне"
-                    : a == Data.Ability.NONE ? "Нажми, чтобы выбрать способность" : a.title);
+                    : a == Data.Ability.NONE ? "Пустая ячейка" : a.title);
         }
-        if (tip != null) g.renderTooltip(font, tip, mouseX, mouseY);
+        if (held != null) icon(g, held, mouseX - 10, mouseY - 10, 20);
+        else if (tip != null) g.renderTooltip(font, tip, mouseX, mouseY);
     }
 
     @Override
     public boolean mouseClicked(double mx, double my, int button) {
-        if (button != 0) return super.mouseClicked(mx, my, button);
-        for (int i = 0; i < 4; i++) {
-            if (inside(mx, my, left() + 276, top() + 41 + i * 28, 18, 18)) return click(new Net.Upgrade(i));
+        for (int t = 0; t < 2; t++) {
+            if (inside(mx, my, left() + 88 + t * 72, top() + 5, 68, 14)) {
+                tab = t;
+                held = null;
+                return true;
+            }
         }
-        for (int i = 0; i < 6; i++) {
-            if (inside(mx, my, slotX(i), top() + 167, 36, 36)) return click(new Net.Cycle(i));
+        if (tab == 0 && button == 0) {
+            for (int i = 0; i < 4; i++) {
+                if (inside(mx, my, left() + 276, top() + 41 + i * 28, 18, 18)) return click(new Net.Upgrade(i));
+            }
+            for (int i = 0; i < 2; i++) {
+                if (inside(mx, my, left() + 12 + i * 146, top() + 167, 140, 36)) return click(new Net.Buy(i));
+            }
+        }
+        if (tab == 1) {
+            int slot = slotAt(mx, my);
+            if (button == 1 && slot >= 0) return click(new Net.Equip(slot, 0));
+            Data.Ability a = abilityAt(mx, my);
+            if (button == 0 && a != null && Data.learned(Net.client, a)) {
+                held = a;
+                return true;
+            }
+            if (button == 0 && slot >= 0 && held != null) return drop(slot);
+            held = null;
         }
         return super.mouseClicked(mx, my, button);
+    }
+
+    @Override
+    public boolean mouseReleased(double mx, double my, int button) {
+        int slot = slotAt(mx, my);
+        if (tab == 1 && button == 0 && held != null && slot >= 0) return drop(slot);
+        return super.mouseReleased(mx, my, button);
+    }
+
+    private boolean drop(int slot) {
+        Data.Ability a = held;
+        held = null;
+        return click(new Net.Equip(slot, a.ordinal()));
     }
 
     private boolean click(Object message) {

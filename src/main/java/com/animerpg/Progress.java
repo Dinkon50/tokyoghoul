@@ -1,5 +1,6 @@
 package com.animerpg;
 
+import net.minecraft.core.particles.ParticleTypes;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerPlayer;
@@ -9,6 +10,7 @@ import net.minecraft.world.entity.ai.attributes.AttributeInstance;
 import net.minecraft.world.entity.ai.attributes.AttributeModifier;
 import net.minecraft.world.entity.ai.attributes.Attributes;
 import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.phys.Vec3;
 import net.minecraftforge.event.entity.living.LivingDeathEvent;
 import net.minecraftforge.event.entity.living.LivingHurtEvent;
 import net.minecraftforge.eventbus.api.SubscribeEvent;
@@ -29,6 +31,40 @@ public class Progress {
         data.putInt("stat" + stat, data.getInt("stat" + stat) + 1);
         apply(p);
         Net.sync(p);
+    }
+
+    public static void buy(ServerPlayer p, int skill) {
+        if (p == null || skill < 0 || skill > 1) return;
+        CompoundTag data = Data.get(p);
+        String key = skill == 0 ? "dash" : "djump";
+        if (data.getBoolean(key) || Data.skillPoints(data) < (skill == 0 ? Data.DASH_COST : Data.JUMP_COST)) return;
+        data.putBoolean(key, true);
+        Net.sync(p);
+    }
+
+    /** Два рывка подряд, потом откат 2 секунды. */
+    public static void dash(ServerPlayer p) {
+        if (p == null || !p.isAlive() || p.isSpectator() || p.isPassenger() || Abilities.FROZEN.contains(p.getUUID())) return;
+        CompoundTag data = Data.get(p);
+        long now = p.level().getGameTime();
+        if (!data.getBoolean("dash") || now < data.getLong("dashReady") || Abilities.find(p, Abilities.Dash.class) != null) return;
+        Vec3 direction = new Vec3(p.getLookAngle().x, 0, p.getLookAngle().z);
+        if (direction.lengthSqr() < 1.0E-4) return;
+        int used = now - data.getLong("dashLast") > 30 ? 1 : data.getInt("dashUsed") + 1;
+        if (used >= 2) {
+            used = 0;
+            data.putLong("dashReady", now + 40);
+        }
+        data.putInt("dashUsed", used);
+        data.putLong("dashLast", now);
+        Abilities.TASKS.add(new Abilities.Dash(p, direction.normalize()));
+        Abilities.sound(p, SoundEvents.ENDER_DRAGON_FLAP, 0.35F, 1.9F);
+    }
+
+    public static void doubleJump(ServerPlayer p) {
+        if (p == null || !Data.get(p).getBoolean("djump")) return;
+        p.fallDistance = 0;
+        Abilities.particles(p.serverLevel(), ParticleTypes.CLOUD, p.position(), 8, 0.3, 0.02);
     }
 
     static void apply(ServerPlayer p) {
@@ -57,12 +93,13 @@ public class Progress {
     @SubscribeEvent
     public static void kill(LivingDeathEvent event) {
         if (!(event.getSource().getEntity() instanceof ServerPlayer p) || event.getEntity() instanceof Player) return;
+        Teachers.onKill(p, event.getEntity());
         CompoundTag data = Data.get(p);
         int level = data.getInt("level");
-        if (level >= 50) return;
+        if (level >= Data.MAX_LEVEL) return;
         // Чем крепче моб, тем больше опыта
         int xp = data.getInt("xp") + Math.max(1, (int) (event.getEntity().getMaxHealth() / 2));
-        while (level < 50 && xp >= Data.xpNeed(level)) {
+        while (level < Data.MAX_LEVEL && xp >= Data.xpNeed(level)) {
             xp -= Data.xpNeed(level);
             level++;
             p.displayClientMessage(Component.literal("Новый уровень: " + level + "! Открой меню (B)"), false);

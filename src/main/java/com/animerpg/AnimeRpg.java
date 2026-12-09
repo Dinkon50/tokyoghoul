@@ -1,6 +1,7 @@
 package com.animerpg;
 
 import net.minecraftforge.fml.common.Mod;
+import net.minecraftforge.fml.javafmlmod.FMLJavaModLoadingContext;
 
 @Mod(AnimeRpg.ID)
 public class AnimeRpg {
@@ -8,5 +9,6 @@ public class AnimeRpg {
 
     public AnimeRpg() {
         Net.register();
+        ModEntities.ENTITIES.register(FMLJavaModLoadingContext.get().getModEventBus());
     }
 }

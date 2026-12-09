@@ -62,6 +62,12 @@ public class Abilities {
         }
     }
 
+    /** Активна ли у игрока остановка времени ДИО (для пассивки Вампиризм). */
+    static boolean isWorldActive(ServerPlayer p) {
+        for (Task t : TASKS) if (t.owner == p && t instanceof TimeStop ts && ts.life == 180) return true;
+        return false;
+    }
+
     static void stopAll() {
         TASKS.forEach(Task::end);
         TASKS.clear();
@@ -194,6 +200,22 @@ public class Abilities {
         return false;
     }
 
+    /** Рывок как в прошлом моде: 3 тика с фиксированной скоростью. */
+    static class Dash extends Task {
+        private final Vec3 direction;
+
+        Dash(ServerPlayer p, Vec3 direction) {
+            super(p, 3);
+            this.direction = direction;
+        }
+
+        @Override
+        void tick() {
+            owner.setDeltaMovement(direction.x * 0.85, owner.getDeltaMovement().y, direction.z * 0.85);
+            owner.hurtMarked = true;
+        }
+    }
+
     static class Shield extends Task {
         Shield(ServerPlayer p) { super(p, 100); }
 
@@ -324,9 +346,14 @@ public class Abilities {
                 sound(p, SoundEvents.WITHER_SPAWN, 1.2F, 0.6F);
             }
             case TIME_STOP -> {
-                TASKS.add(new TimeStop(p));
+                TASKS.add(new TimeStop(p, 100)); // 5 секунд
                 fx(p, Net.TIME, p.position(), 48, 100);
                 sound(p, SoundEvents.BELL_RESONATE, 2, 0.5F);
+            }
+            case THE_WORLD -> {
+                TASKS.add(new TimeStop(p, 180)); // 9 секунд
+                fx(p, Net.TIME, p.position(), 48, 180);
+                sound(p, SoundEvents.BELL_RESONATE, 2, 0.3F);
             }
             case SERIOUS_PUNCH -> {
                 TASKS.add(new SeriousPunch(p));
@@ -376,7 +403,7 @@ public class Abilities {
     static class TimeStop extends Task {
         private final Map<Entity, Vec3[]> held = new HashMap<>(); // место и скорость
 
-        TimeStop(ServerPlayer p) { super(p, 100); }
+        TimeStop(ServerPlayer p, int life) { super(p, life); }
 
         @Override
         void tick() {
@@ -480,7 +507,7 @@ public class Abilities {
         void end() {
             if (cancelled || age < life || !target.isAlive()) return;
             boolean strong = target instanceof ServerPlayer victim
-                    ? Data.get(victim).getInt("level") >= 40
+                    ? Data.get(victim).getInt("level") >= Data.UNLOCK[0]
                     : target.getMaxHealth() >= 101;
             float left = strong ? target.getHealth() - target.getMaxHealth() / 2 : 0;
             if (left > 0) {

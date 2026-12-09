@@ -13,14 +13,17 @@ public class Net {
     public static final int VOID = 0, SHRINE = 1, TIME = 2, PUNCH = 3, SUSANOO = 4, NOTE = 5, SLASH = 6;
 
     private static final SimpleChannel CHANNEL = NetworkRegistry.newSimpleChannel(
-            new ResourceLocation(AnimeRpg.ID, "main"), () -> "3", "3"::equals, "3"::equals);
+            new ResourceLocation(AnimeRpg.ID, "main"), () -> "4", "4"::equals, "4"::equals);
 
     /** Копия данных игрока на стороне клиента (для экрана). */
     public static CompoundTag client = new CompoundTag();
 
     public record Sync(CompoundTag data) {}
     public record Use(int slot) {}
-    public record Cycle(int slot) {}
+    public record Equip(int slot, int ability) {}
+    public record Buy(int skill) {}
+    public record Dash() {}
+    public record Jump() {}
     public record Upgrade(int stat) {}
     public record Write(java.util.UUID target) {}
     public record Fx(int type, Vec3 pos, Vec3 dir, float radius, int ticks, int caster) {}
@@ -40,11 +43,32 @@ public class Net {
                     ctx.get().enqueueWork(() -> ServerEvents.use(ctx.get().getSender(), m.slot()));
                     ctx.get().setPacketHandled(true);
                 });
-        CHANNEL.registerMessage(2, Cycle.class,
-                (m, b) -> b.writeInt(m.slot()),
-                b -> new Cycle(b.readInt()),
+        CHANNEL.registerMessage(2, Equip.class,
+                (m, b) -> { b.writeInt(m.slot()); b.writeInt(m.ability()); },
+                b -> new Equip(b.readInt(), b.readInt()),
                 (m, ctx) -> {
-                    ctx.get().enqueueWork(() -> ServerEvents.cycle(ctx.get().getSender(), m.slot()));
+                    ctx.get().enqueueWork(() -> ServerEvents.equip(ctx.get().getSender(), m.slot(), m.ability()));
+                    ctx.get().setPacketHandled(true);
+                });
+        CHANNEL.registerMessage(6, Buy.class,
+                (m, b) -> b.writeInt(m.skill()),
+                b -> new Buy(b.readInt()),
+                (m, ctx) -> {
+                    ctx.get().enqueueWork(() -> Progress.buy(ctx.get().getSender(), m.skill()));
+                    ctx.get().setPacketHandled(true);
+                });
+        CHANNEL.registerMessage(7, Dash.class,
+                (m, b) -> {},
+                b -> new Dash(),
+                (m, ctx) -> {
+                    ctx.get().enqueueWork(() -> Progress.dash(ctx.get().getSender()));
+                    ctx.get().setPacketHandled(true);
+                });
+        CHANNEL.registerMessage(8, Jump.class,
+                (m, b) -> {},
+                b -> new Jump(),
+                (m, ctx) -> {
+                    ctx.get().enqueueWork(() -> Progress.doubleJump(ctx.get().getSender()));
                     ctx.get().setPacketHandled(true);
                 });
         CHANNEL.registerMessage(5, Upgrade.class,

@@ -1,6 +1,8 @@
 {
+  "entity.animerpg.teacher": "Учитель",
   "key.categories.animerpg": "Anime RPG",
-  "key.animerpg.menu": "Меню способностей",
+  "key.animerpg.menu": "Меню персонажа",
+  "key.animerpg.dash": "Рывок",
   "key.animerpg.ult": "Ультимейт",
   "key.animerpg.s1": "Способность 1",
   "key.animerpg.s2": "Способность 2",

@@ -4,6 +4,7 @@ import com.mojang.brigadier.arguments.IntegerArgumentType;
 import com.mojang.brigadier.builder.LiteralArgumentBuilder;
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.commands.Commands;
+import net.minecraft.commands.arguments.EntityArgument;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerPlayer;
@@ -22,6 +23,7 @@ import net.minecraftforge.event.entity.player.AttackEntityEvent;
 import net.minecraftforge.event.server.ServerStoppingEvent;
 import net.minecraftforge.eventbus.api.SubscribeEvent;
 import net.minecraftforge.fml.common.Mod;
+import java.util.Collection;
 import java.util.Locale;
 import java.util.UUID;
 
@@ -47,8 +49,10 @@ public class ServerEvents {
         if (slot == 0) {
             // Тетрадь открывает своё окно на клиенте и приходит отдельным пакетом
             if (a == Data.Ability.DEATH_NOTE || data.getFloat("ult") < 100) return;
+            if (now < data.getLong("cd" + a.ordinal())) return;
             data.putFloat("ult", 0);
             data.putLong("ultUntil", now + 320);
+            if (a.cooldown > 0) data.putLong("cd" + a.ordinal(), now + 20L * a.cooldown);
             Abilities.ult(p, a);
         } else {
             Data.Ability cast = a;
@@ -81,6 +85,10 @@ public class ServerEvents {
         return true;
     }
 
+    private static boolean isSunny(ServerPlayer p) {
+        return p.level().isDay() && p.level().canSeeSky(p.blockPosition()) && !p.level().isRaining();
+    }
+
     private static boolean spend(CompoundTag data, int cost) {
         if (data.getInt("aura") < cost) return false;
         data.putInt("aura", data.getInt("aura") - cost);
@@ -103,8 +111,9 @@ public class ServerEvents {
         Net.sync(p);
     }
 
-    public static void cycle(ServerPlayer p, int slot) {
-        if (p == null || slot < 0 || slot > 5) return;
+    /** ability = 0 убирает способность из ячейки. */
+    public static void equip(ServerPlayer p, int slot, int ability) {
+        if (p == null || slot < 0 || slot > 5 || ability < 0 || ability >= Data.Ability.values().length) return;
         CompoundTag data = Data.get(p);
         if (!Data.unlocked(data, slot)) return;
         // Менять способности можно только вне боя (10 секунд без урона)
@@ -112,19 +121,15 @@ public class ServerEvents {
             p.displayClientMessage(Component.literal("Нельзя менять способности в бою"), true);
             return;
         }
-        Data.Ability[] all = Data.Ability.values();
-        int next = Data.inSlot(data, slot).ordinal();
-        do {
-            next = (next + 1) % all.length;
-        } while (next != 0 && (all[next].type != Data.slotType(slot) || !Data.learned(data, all[next]) || equipped(data, all[next])));
+        Data.Ability a = Data.Ability.values()[ability];
+        if (a != Data.Ability.NONE) {
+            if (a.type != Data.slotType(slot) || !Data.learned(data, a)) return;
+            // Одна способность не может стоять в двух ячейках
+            for (int i = 0; i < 6; i++) if (Data.inSlot(data, i) == a) data.putInt("slot" + i, 0);
+        }
         closeArea(p);
-        data.putInt("slot" + slot, next);
+        data.putInt("slot" + slot, ability);
         Net.sync(p);
-    }
-
-    private static boolean equipped(CompoundTag data, Data.Ability ability) {
-        for (int i = 0; i < 6; i++) if (Data.inSlot(data, i) == ability) return true;
-        return false;
     }
 
     @SubscribeEvent
@@ -147,6 +152,10 @@ public class ServerEvents {
         data.putInt("aura", Math.min(Data.maxAura(data), data.getInt("aura") + (genius ? 2 : 1)));
         if (Data.passive(p, Data.Ability.REGEN) && p.tickCount % 40 == 0 && p.getHealth() < p.getMaxHealth() && spend(data, 2)) {
             p.heal(1.0F);
+        }
+        // Вампиризм: на солнце горишь; во время The World солнце не страшно
+        if (Data.passive(p, Data.Ability.VAMPIRISM) && isSunny(p) && !Abilities.isWorldActive(p)) {
+            p.setRemainingFireTicks(60);
         }
         if (Data.passive(p, Data.Ability.SPEED)) Abilities.effect(p, MobEffects.MOVEMENT_SPEED, 30, 1);
 
@@ -196,6 +205,11 @@ public class ServerEvents {
 
     @SubscribeEvent
     public static void hurt(LivingHurtEvent event) {
+        if (event.getSource().getEntity() instanceof ServerPlayer p && Data.passive(p, Data.Ability.VAMPIRISM)) {
+            // Вампиризм: часть удара возвращается здоровьем сразу, во время The World вдвое сильнее
+            float heal = event.getAmount() * (Abilities.isWorldActive(p) ? 1.0F : 0.5F);
+            p.heal(heal);
+        }
         if (event.getSource().getEntity() instanceof ServerPlayer p && Data.passive(p, Data.Ability.GENIUS)) {
             event.setAmount(event.getAmount() * 1.15F);
         }
@@ -232,9 +246,19 @@ public class ServerEvents {
             learn.then(Commands.literal(a.name().toLowerCase(Locale.ROOT))
                     .executes(c -> learn(c.getSource().getPlayerOrException(), 1 << a.ordinal())));
         }
+        // /animerpg give <игрок> <способность|all>
+        var targets = Commands.argument("targets", EntityArgument.players())
+                .then(Commands.literal("all").executes(c -> give(EntityArgument.getPlayers(c, "targets"), -1)));
+        for (Data.Ability a : Data.Ability.values()) {
+            if (a == Data.Ability.NONE) continue;
+            targets.then(Commands.literal(a.name().toLowerCase(Locale.ROOT))
+                    .executes(c -> give(EntityArgument.getPlayers(c, "targets"), 1 << a.ordinal())));
+        }
         event.getDispatcher().register(Commands.literal("animerpg")
                 .requires(source -> source.hasPermission(2))
                 .then(learn)
+                .then(teacherCommand())
+                .then(Commands.literal("give").then(targets))
                 .then(Commands.literal("charge").executes(c -> {
                     ServerPlayer p = c.getSource().getPlayerOrException();
                     Data.get(p).putFloat("ult", 100);
@@ -243,15 +267,38 @@ public class ServerEvents {
                     return 1;
                 }))
                 .then(Commands.literal("level")
-                        .then(Commands.argument("n", IntegerArgumentType.integer(1, 50)).executes(c -> {
+                        .then(Commands.argument("n", IntegerArgumentType.integer(1, Data.MAX_LEVEL)).executes(c -> {
                             ServerPlayer p = c.getSource().getPlayerOrException();
                             Data.get(p).putInt("level", IntegerArgumentType.getInteger(c, "n"));
                             Data.get(p).putInt("xp", 0);
                             // Если уровень понизили, очки раздаются заново
                             for (int i = 0; i < 4; i++) Data.get(p).putInt("stat" + i, 0);
+                            Data.get(p).putBoolean("dash", false);
+                            Data.get(p).putBoolean("djump", false);
                             Net.sync(p);
                             return 1;
                         }))));
+    }
+
+    /** /animerpg teacher <имя> — поставить учителя на своё место. */
+    private static LiteralArgumentBuilder<CommandSourceStack> teacherCommand() {
+        LiteralArgumentBuilder<CommandSourceStack> command = Commands.literal("teacher");
+        for (Teachers.Info info : Teachers.ALL) {
+            command.then(Commands.literal(info.id()).executes(c -> {
+                ServerPlayer p = c.getSource().getPlayerOrException();
+                Teacher npc = ModEntities.TEACHER.get().create(p.serverLevel());
+                npc.setTeacher(info.id());
+                npc.moveTo(p.getX(), p.getY(), p.getZ(), p.getYRot() + 180, 0);
+                p.serverLevel().addFreshEntity(npc);
+                return 1;
+            }));
+        }
+        return command;
+    }
+
+    private static int give(Collection<ServerPlayer> players, int mask) {
+        players.forEach(p -> learn(p, mask));
+        return players.size();
     }
 
     private static int learn(ServerPlayer p, int mask) {

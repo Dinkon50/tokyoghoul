@@ -4,6 +4,8 @@ import com.mojang.blaze3d.platform.InputConstants;
 import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphics;
+import net.minecraft.client.gui.screens.inventory.InventoryScreen;
+import net.minecraftforge.client.event.ScreenEvent;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.world.entity.LivingEntity;
@@ -34,6 +36,7 @@ public class Client {
     }
 
     private static final KeyMapping MENU = key("menu", GLFW.GLFW_KEY_B);
+    private static final KeyMapping DASH = key("dash", GLFW.GLFW_KEY_H);
     // Номер в массиве = номер ячейки
     private static final KeyMapping[] USE = {
             key("ult", GLFW.GLFW_KEY_Z), key("s1", GLFW.GLFW_KEY_R), key("s2", GLFW.GLFW_KEY_G), key("s3", GLFW.GLFW_KEY_V)
@@ -44,6 +47,7 @@ public class Client {
         @SubscribeEvent
         public static void keys(RegisterKeyMappingsEvent event) {
             event.register(MENU);
+            event.register(DASH);
             for (KeyMapping k : USE) event.register(k);
         }
 
@@ -58,11 +62,22 @@ public class Client {
 
     @Mod.EventBusSubscriber(modid = AnimeRpg.ID, value = Dist.CLIENT)
     public static class Input {
+        /** Кнопка умений прямо в инвентаре. */
+        @SubscribeEvent
+        public static void inventory(ScreenEvent.Init.Post event) {
+            if (event.getScreen() instanceof InventoryScreen screen) {
+                event.addListener(Button.builder(Component.literal("Умения"), b -> Minecraft.getInstance().setScreen(new RpgScreen()))
+                        .bounds(screen.getGuiLeft(), screen.getGuiTop() - 22, 70, 20).build());
+            }
+        }
+
         @SubscribeEvent
         public static void tick(TickEvent.ClientTickEvent event) {
             Minecraft mc = Minecraft.getInstance();
             if (event.phase != TickEvent.Phase.END || mc.player == null) return;
             remember(mc);
+            while (DASH.consumeClick()) Net.send(new Net.Dash());
+            doubleJump(mc);
             while (MENU.consumeClick()) mc.setScreen(new RpgScreen());
             for (int i = 0; i < USE.length; i++) {
                 while (USE[i].consumeClick()) {
@@ -76,57 +91,120 @@ public class Client {
         }
     }
 
+    // Двойной прыжок, как в прошлом моде: второе нажатие в воздухе
+    private static boolean jumpWasDown, releasedInAir, jumpUsed, jumpPending;
+    private static int airTicks;
+
+    private static void doubleJump(Minecraft mc) {
+        var player = mc.player;
+        boolean down = mc.options.keyJump.isDown();
+        boolean pressed = down && !jumpWasDown;
+        jumpWasDown = down;
+        if (!Net.client.getBoolean("djump") || player.onGround() || player.isInWater() || player.isInLava()
+                || player.onClimbable() || player.isPassenger() || player.isFallFlying() || player.getAbilities().flying) {
+            releasedInAir = jumpUsed = jumpPending = false;
+            airTicks = 0;
+            return;
+        }
+        airTicks++;
+        if (!down) releasedInAir = true;
+        if (pressed && releasedInAir && !jumpUsed && airTicks >= 2) jumpPending = true;
+        // Прыгаем, когда подъём от первого прыжка почти закончился
+        if (jumpPending && player.getDeltaMovement().y <= 0.12) {
+            jumpPending = false;
+            jumpUsed = true;
+            Vec3 motion = player.getDeltaMovement();
+            double forward = player.input.forwardImpulse, strafe = player.input.leftImpulse;
+            double length = Math.sqrt(forward * forward + strafe * strafe);
+            double bx = 0, bz = 0;
+            if (length > 0.01) {
+                double yaw = Math.toRadians(player.getYRot());
+                bx = (-Math.sin(yaw) * forward + Math.cos(yaw) * strafe) / length * 0.3;
+                bz = (Math.cos(yaw) * forward + Math.sin(yaw) * strafe) / length * 0.3;
+            }
+            player.setDeltaMovement(motion.x * 0.6 + bx, 0.5, motion.z * 0.6 + bz);
+            player.fallDistance = 0;
+            Net.send(new Net.Jump());
+        }
+    }
+
+    /** Компактная панель в левом верхнем углу: уровень, Аура и ячейки. */
     private static void draw(GuiGraphics g) {
         Minecraft mc = Minecraft.getInstance();
         CompoundTag data = Net.client;
-        if (mc.options.hideGui || !data.contains("level")) return;
-        int aura = data.getInt("aura");
-        g.drawString(mc.font, "Уровень " + data.getInt("level") + "  Аура " + aura, 8, 8, 0xFFFFFF);
-        g.fill(8, 19, 110, 25, 0xAA000000);
-        g.fill(9, 20, 9 + 100 * Math.min(aura, Data.maxAura(data)) / Data.maxAura(data), 24, 0xFF8A5CFF);
-        // Ряд ячеек в правом нижнем углу: ульта крупнее остальных
-        int x = g.guiWidth() - 176;
-        int bottom = g.guiHeight() - 14;
-        for (int i = 0; i < 6; i++) {
-            int size = i == 0 ? 32 : 24;
-            slot(g, data, i, x, bottom - size, size);
-            if (i < 4) {
-                g.drawCenteredString(mc.font, USE[i].getTranslatedKeyMessage(), x + size / 2, bottom + 3, 0xFFFFFF);
-            }
-            x += size + (i == 0 || i == 3 ? 8 : 4);
+        if (mc.options.hideGui || mc.options.renderDebug || !data.contains("level")) return;
+        int max = Data.maxAura(data);
+        int aura = Math.min(data.getInt("aura"), max);
+
+        panel(g, 4, 4, 140, 40);
+        // Тонкая полоса Ауры с бликом
+        int fill = 100 * aura / max;
+        g.fill(37, 8, 139, 14, 0xFF000000);
+        g.fillGradient(38, 9, 38 + fill, 13, 0xFFC9A8FF, 0xFF6A35E0);
+        g.fill(38, 9, 38 + fill, 10, 0x80FFFFFF);
+        g.drawCenteredString(mc.font, String.valueOf(data.getInt("level")), 21, 7, 0xFFD76A);
+
+        if (data.getInt("qNeed") > 0) {
+            String quest = Teachers.byId(data.getString("qT")).name() + ": " + data.getInt("qN") + "/" + data.getInt("qNeed");
+            g.drawString(mc.font, quest, 8, 52, 0xFFD76A);
         }
+        int x = 8;
+        for (int i = 0; i < 6; i++) {
+            int size = i == 0 ? 22 : 18;
+            int y = i == 0 ? 18 : 20;
+            slot(g, data, i, x, y, size);
+            if (i < 4) small(g, USE[i].getTranslatedKeyMessage().getString(), x + size / 2, 39, 0xCCCCCC);
+            x += size + (i == 0 || i == 3 ? 7 : 3);
+        }
+    }
+
+    private static void panel(GuiGraphics g, int x, int y, int w, int h) {
+        g.fill(x + 1, y, x + w - 1, y + h + 4, 0x90100C1C);
+        g.fill(x, y + 1, x + 1, y + h + 3, 0x90100C1C);
+        g.fill(x + w - 1, y + 1, x + w, y + h + 3, 0x90100C1C);
+        g.fill(x + 4, y, x + w - 4, y + 1, 0xC0D4AF5A);
+        g.fill(x + 4, y + h + 3, x + w - 4, y + h + 4, 0x60D4AF5A);
+    }
+
+    private static void small(GuiGraphics g, String text, int cx, int y, int color) {
+        g.pose().pushPose();
+        g.pose().translate(cx, y, 200);
+        g.pose().scale(0.75F, 0.75F, 1);
+        g.drawCenteredString(Minecraft.getInstance().font, text, 0, 0, color);
+        g.pose().popPose();
     }
 
     private static void slot(GuiGraphics g, CompoundTag data, int i, int x, int y, int size) {
         boolean open = Data.unlocked(data, i);
         Data.Ability a = Data.inSlot(data, i);
-        int color = i == 0 ? 0xFFFFC83D : i <= 3 ? 0xFF8A5CFF : 0xFF3DDC97;
-        if (!open) color = 0xFF555555;
-        // Полностью заряженная ульта пульсирует
-        if (i == 0 && data.getFloat("ult") >= 100) {
-            int alpha = 80 + (int) (70 * Math.sin(System.currentTimeMillis() / 150.0));
-            g.fill(x - 4, y - 4, x + size + 4, y + size + 4, (alpha << 24) | 0xFFC83D);
+        int color = !open ? 0xFF3A3548 : i == 0 ? 0xFFFFC83D : i <= 3 ? 0xFF8A5CFF : 0xFF3DDC97;
+        // Заряженная ульта мягко светится
+        if (i == 0 && open && data.getFloat("ult") >= 100) {
+            int alpha = 90 + (int) (60 * Math.sin(System.currentTimeMillis() / 200.0));
+            g.fill(x - 3, y - 3, x + size + 3, y + size + 3, (alpha << 24) | 0xFFD76A);
         }
-        g.fill(x - 2, y - 2, x + size + 2, y + size + 2, 0xFF000000);
-        g.fill(x - 1, y - 1, x + size + 1, y + size + 1, color);
-        g.fillGradient(x, y, x + size, y + size, 0xFF241C3A, 0xFF0B0812);
+        // Рамка со срезанными углами
+        g.fill(x, y - 1, x + size, y + size + 1, color);
+        g.fill(x - 1, y, x + size + 1, y + size, color);
+        g.fillGradient(x, y, x + size, y + size, 0xFF221A38, 0xFF0B0812);
         if (open && a != Data.Ability.NONE) {
             icon(g, a, x, y, size);
-            if (i <= 3 && data.getInt("left" + i) > 0) {
-                int shade = Math.min(size, size * data.getInt("left" + i) / Math.max(1, a.cooldown));
-                g.fill(x, y + size - shade, x + size, y + size, 0xB0000000);
-                g.drawCenteredString(Minecraft.getInstance().font, String.valueOf(data.getInt("left" + i)), x + size / 2, y + size / 2 - 4, 0xFFFFFF);
+            int left = i <= 3 ? data.getInt("left" + i) : 0;
+            if (left > 0) {
+                int shade = Math.min(size, size * left / Math.max(1, a.cooldown));
+                g.fill(x, y + size - shade, x + size, y + size, 0xC0000000);
+                small(g, String.valueOf(left), x + size / 2, y + size / 2 - 3, 0xFFFFFF);
             }
         } else if (!open) {
-            g.drawCenteredString(Minecraft.getInstance().font, String.valueOf(Data.UNLOCK[i]), x + size / 2, y + size / 2 - 4, 0x777777);
+            small(g, String.valueOf(Data.UNLOCK[i]), x + size / 2, y + size / 2 - 3, 0x6E6880);
         }
         if (i == 0 && open) {
-            int h = (int) (size * data.getFloat("ult") / 100);
-            g.fill(x + size - 3, y + size - h, x + size, y + size, 0xFFFFC83D);
+            int w = (int) (size * data.getFloat("ult") / 100);
+            g.fill(x, y + size - 2, x + w, y + size, 0xFFFFD76A);
         }
     }
 
-    /** Картинка 64x64: assets/animerpg/textures/gui/abilities/<имя>.png */
+    /** Картинка способности: assets/animerpg/textures/gui/abilities/<имя>.png */
     private static void icon(GuiGraphics g, Data.Ability a, int x, int y, int size) {
         ResourceLocation image = new ResourceLocation(AnimeRpg.ID, "textures/gui/abilities/" + a.name().toLowerCase(Locale.ROOT) + ".png");
         g.blit(image, x, y, size, size, 0, 0, 64, 64, 64, 64);
