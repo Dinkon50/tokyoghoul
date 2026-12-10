@@ -4,7 +4,7 @@ license="All rights reserved"
 
 [[mods]]
 modId="animerpg"
-version="0.9.1"
+version="0.9.3"
 displayName="Anime RPG"
 description="RPG по мотивам разных аниме"
 

@@ -157,6 +157,8 @@ public class ServerEvents {
         if (Data.passive(p, Data.Ability.VAMPIRISM) && isSunny(p) && !Abilities.isWorldActive(p)) {
             p.setRemainingFireTicks(60);
         }
+        // Для шейдера серого мира на клиенте
+        data.putBoolean("inSlow", Abilities.isInSlow(p));
         if (Data.passive(p, Data.Ability.SPEED)) Abilities.effect(p, MobEffects.MOVEMENT_SPEED, 30, 1);
 
         LivingEntity seen = Abilities.look(p, 12);
@@ -185,7 +187,8 @@ public class ServerEvents {
         if (Abilities.FROZEN.contains(e.getUUID())) {
             e.invulnerableTime = 0;
             event.setCanceled(true);
-        } else if (Abilities.SLOWED.contains(e.getUUID()) && e.level().getGameTime() % 4 != 0) {
+        } else if (Abilities.SLOWED.contains(e.getUUID()) && e.level().getGameTime() % 12 != 0) {
+            // Враги в области действуют раз в 12 тиков: в 3 раза медленнее, чем раньше
             if (e.invulnerableTime > 0) e.invulnerableTime--;
             event.setCanceled(true);
         }

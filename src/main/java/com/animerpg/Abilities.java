@@ -14,6 +14,9 @@ import net.minecraft.world.effect.MobEffects;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.decoration.ArmorStand;
+import net.minecraft.world.entity.ai.attributes.AttributeInstance;
+import net.minecraft.world.entity.ai.attributes.AttributeModifier;
+import net.minecraft.world.entity.ai.attributes.Attributes;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.entity.projectile.Projectile;
 import net.minecraft.world.entity.projectile.ProjectileUtil;
@@ -65,6 +68,14 @@ public class Abilities {
     /** Активна ли у игрока остановка времени ДИО (для пассивки Вампиризм). */
     static boolean isWorldActive(ServerPlayer p) {
         for (Task t : TASKS) if (t.owner == p && t instanceof TimeStop ts && ts.life == 180) return true;
+        return false;
+    }
+
+    /** Стоит ли игрок внутри чужой или своей области замедления. */
+    static boolean isInSlow(ServerPlayer p) {
+        for (Task t : TASKS) {
+            if (t instanceof SlowArea s && s.level == p.serverLevel() && p.position().distanceTo(s.owner.position()) <= s.radius) return true;
+        }
         return false;
     }
 
@@ -285,8 +296,10 @@ public class Abilities {
 
     /** Область замедления: повторное нажатие выключает, откат равен времени работы. */
     static class SlowArea extends Task {
-        private final double radius;
-        private final Map<Projectile, Vec3> shots = new HashMap<>();
+        static final UUID ATTACK_SLOW = UUID.fromString("6c1f0a52-8f0e-4d55-9f55-1a2b3c4d5e10");
+        final double radius;
+        // Скорость снаряда в момент входа в область
+        private final Map<Projectile, Vec3> base = new HashMap<>();
 
         SlowArea(ServerPlayer p) {
             super(p, 1200);
@@ -294,24 +307,49 @@ public class Abilities {
             radius = p.server.isSingleplayer() && p.server.getPlayerCount() == 1 ? 96 : 12;
         }
 
+        private boolean inside(Vec3 pos) {
+            return pos.distanceTo(owner.position()) <= radius;
+        }
+
         @Override
         void tick() {
-            for (LivingEntity e : level.getEntitiesOfClass(LivingEntity.class, owner.getBoundingBox().inflate(radius))) {
-                if (e instanceof Player) {
-                    effect(e, MobEffects.MOVEMENT_SLOWDOWN, 5, 2);
-                    effect(e, MobEffects.SLOW_FALLING, 5, 0);
-                    effect(e, MobEffects.DIG_SLOWDOWN, 5, 1);
-                } else {
-                    SLOWED.add(e.getUUID());
+            // Игроки: замедление движения и скорость атаки/стрельбы (шаги, замах, перезарядка)
+            for (ServerPlayer sp : level.players()) {
+                AttributeInstance speed = sp.getAttribute(Attributes.ATTACK_SPEED);
+                if (speed == null) continue;
+                boolean in = inside(sp.position());
+                if (in && speed.getModifier(ATTACK_SLOW) == null) {
+                    speed.addPermanentModifier(new AttributeModifier(ATTACK_SLOW, "animerpg_slow", -0.9, AttributeModifier.Operation.MULTIPLY_TOTAL));
+                } else if (!in && speed.getModifier(ATTACK_SLOW) != null) {
+                    speed.removeModifier(ATTACK_SLOW);
                 }
+                if (in) effect(sp, MobEffects.MOVEMENT_SLOWDOWN, 5, 5);
             }
+            // Мобы: действуют раз в 12 тиков
+            for (LivingEntity e : level.getEntitiesOfClass(LivingEntity.class, owner.getBoundingBox().inflate(radius))) {
+                if (!(e instanceof Player)) SLOWED.add(e.getUUID());
+            }
+            // Снаряды: каждый тик держим скорость на уровне 8% от исходной, поэтому летят очень долго
             for (Projectile pr : level.getEntitiesOfClass(Projectile.class, owner.getBoundingBox().inflate(radius))) {
-                if (shots.containsKey(pr)) continue;
-                shots.put(pr, pr.getDeltaMovement());
-                pr.setDeltaMovement(pr.getDeltaMovement().scale(0.25));
+                if (!inside(pr.position())) continue;
+                Vec3 v = base.computeIfAbsent(pr, k -> pr.getDeltaMovement());
                 pr.setNoGravity(true);
+                pr.setDeltaMovement(v.scale(0.08));
                 pr.hurtMarked = true;
             }
+            // Снаряды, которые вылетели из области или исчезли, возвращаем в обычную скорость
+            base.entrySet().removeIf(entry -> {
+                Projectile pr = entry.getKey();
+                if (pr.isRemoved() || !inside(pr.position())) {
+                    if (!pr.isRemoved()) {
+                        pr.setNoGravity(false);
+                        pr.setDeltaMovement(entry.getValue());
+                        pr.hurtMarked = true;
+                    }
+                    return true;
+                }
+                return false;
+            });
             if (age % 5 == 0 && radius < 20) {
                 for (int i = 0; i < 40; i++) {
                     double a = i * Math.PI / 20;
@@ -322,11 +360,17 @@ public class Abilities {
 
         @Override
         void end() {
-            shots.forEach((pr, v) -> {
+            base.forEach((pr, v) -> {
+                if (pr.isRemoved()) return;
                 pr.setNoGravity(false);
                 pr.setDeltaMovement(v);
                 pr.hurtMarked = true;
             });
+            base.clear();
+            for (ServerPlayer sp : level.players()) {
+                AttributeInstance speed = sp.getAttribute(Attributes.ATTACK_SPEED);
+                if (speed != null) speed.removeModifier(ATTACK_SLOW);
+            }
             Data.get(owner).putLong("cd" + Data.Ability.SLOW_AREA.ordinal(), level.getGameTime() + age);
         }
     }

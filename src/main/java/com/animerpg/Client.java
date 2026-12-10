@@ -35,6 +35,10 @@ public class Client {
         return new KeyMapping("key.animerpg." + name, InputConstants.Type.KEYSYM, code, "key.categories.animerpg");
     }
 
+    /** Серый мир внутри области замедления Л. Шейдер: assets/animerpg/shaders/post/gray.json */
+    private static final ResourceLocation GRAY = new ResourceLocation(AnimeRpg.ID, "shaders/post/gray.json");
+    private static boolean grayOn;
+
     private static final KeyMapping MENU = key("menu", GLFW.GLFW_KEY_B);
     private static final KeyMapping DASH = key("dash", GLFW.GLFW_KEY_H);
     // Номер в массиве = номер ячейки
@@ -76,6 +80,12 @@ public class Client {
             Minecraft mc = Minecraft.getInstance();
             if (event.phase != TickEvent.Phase.END || mc.player == null) return;
             remember(mc);
+            boolean slow = Net.client.getBoolean("inSlow");
+            if (slow != grayOn) {
+                if (slow) mc.gameRenderer.loadEffect(GRAY);
+                else mc.gameRenderer.shutdownEffect();
+                grayOn = slow;
+            }
             while (DASH.consumeClick()) Net.send(new Net.Dash());
             doubleJump(mc);
             while (MENU.consumeClick()) mc.setScreen(new RpgScreen());
