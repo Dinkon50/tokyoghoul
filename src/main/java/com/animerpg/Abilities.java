@@ -18,6 +18,8 @@ import net.minecraft.world.entity.ai.attributes.AttributeInstance;
 import net.minecraft.world.entity.ai.attributes.AttributeModifier;
 import net.minecraft.world.entity.ai.attributes.Attributes;
 import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.Items;
 import net.minecraft.world.entity.projectile.Projectile;
 import net.minecraft.world.entity.projectile.ProjectileUtil;
 import net.minecraft.world.level.ClipContext;
@@ -44,6 +46,15 @@ public class Abilities {
         abstract void tick();
 
         void end() {}
+
+        /** Закончилось ли действие. Для обычных — по тикам, для тетради — по замедленному времени. */
+        boolean done() {
+            return age >= life;
+        }
+
+        void advance() {
+            age++;
+        }
     }
 
     static final List<Task> TASKS = new ArrayList<>();
@@ -55,12 +66,12 @@ public class Abilities {
         SLOWED.clear();
         for (Task t : new ArrayList<>(TASKS)) {
             boolean gone = t.owner.isRemoved() || !t.owner.isAlive() || t.owner.serverLevel() != t.level;
-            if (gone || t.age >= t.life) {
+            if (gone || t.done()) {
                 TASKS.remove(t);
                 t.end();
             } else {
                 t.tick();
-                t.age++;
+                t.advance();
             }
         }
     }
@@ -71,10 +82,10 @@ public class Abilities {
         return false;
     }
 
-    /** Стоит ли игрок внутри чужой или своей области замедления. */
-    static boolean isInSlow(ServerPlayer p) {
+    /** Находится ли существо внутри области замедления Л (любой, своей или чужой). */
+    static boolean isInSlow(LivingEntity e) {
         for (Task t : TASKS) {
-            if (t instanceof SlowArea s && s.level == p.serverLevel() && p.position().distanceTo(s.owner.position()) <= s.radius) return true;
+            if (t instanceof SlowArea s && s.level == e.level() && e.position().distanceTo(s.owner.position()) <= s.radius) return true;
         }
         return false;
     }
@@ -113,7 +124,15 @@ public class Abilities {
         return hit == null ? null : (LivingEntity) hit.getEntity();
     }
 
+    /** Общий множитель урона для атакующих способностей. */
+    static final float DAMAGE_BOOST = 1.3F;
+
     static void hit(ServerPlayer p, LivingEntity target, float damage) {
+        hitRaw(p, target, damage * DAMAGE_BOOST);
+    }
+
+    /** Удар без множителя: для контроля (купол Необъятной бездны). */
+    static void hitRaw(ServerPlayer p, LivingEntity target, float damage) {
         target.invulnerableTime = 0;
         target.hurt(p.damageSources().playerAttack(p), damage);
     }
@@ -433,7 +452,7 @@ public class Abilities {
             if (voidDomain) {
                 for (LivingEntity t : around(owner, center, 12)) {
                     FROZEN.add(t.getUUID());
-                    if (age % 20 == 0) hit(owner, t, 2);
+                    if (age % 20 == 0) hitRaw(owner, t, 2);
                 }
                 particles(level, ParticleTypes.END_ROD, center.add(0, 5, 0), 12, 5, 0.01);
             } else {
@@ -489,31 +508,101 @@ public class Abilities {
         }
     }
 
+    /** Серьёзный удар: 1 секунда предупреждения, потом удар по ближайшей цели в полосе перед игроком. */
     static class SeriousPunch extends Task {
-        SeriousPunch(ServerPlayer p) { super(p, 40); }
+        final Vec3 origin, fwd, right;
+
+        SeriousPunch(ServerPlayer p) {
+            super(p, 21);
+            Vec3 look = p.getLookAngle();
+            Vec3 flat = new Vec3(look.x, 0, look.z);
+            fwd = flat.lengthSqr() < 1e-4 ? new Vec3(0, 0, 1) : flat.normalize();
+            right = new Vec3(-fwd.z, 0, fwd.x);
+            origin = p.position();
+        }
 
         @Override
         void tick() {
-            if (age < 30) { // замах
-                particles(level, ParticleTypes.END_ROD, owner.getEyePosition().add(owner.getLookAngle()), 8, 1.2, -0.1);
+            if (age < 20) {
+                telegraph();
                 return;
             }
-            if (age != 30) return;
-            Vec3 eye = owner.getEyePosition();
-            Vec3 look = owner.getLookAngle();
-            Set<LivingEntity> targets = new HashSet<>();
-            for (double d = 2; d <= 30; d += 2) {
-                Vec3 at = eye.add(look.scale(d));
-                targets.addAll(around(owner, at, 2 + d * 0.2));
-                particles(level, ParticleTypes.EXPLOSION_EMITTER, at, 1, 0, 0);
-                particles(level, ParticleTypes.CLOUD, at, 25, 1 + d * 0.1, 0.4);
+            Vec3 eye = origin.add(0, 1, 0);
+            for (double d = 2; d <= 20; d += 2) {
+                particles(level, ParticleTypes.EXPLOSION_EMITTER, eye.add(fwd.scale(d)), 1, 0, 0);
+                particles(level, ParticleTypes.CLOUD, eye.add(fwd.scale(d)), 20, 1, 0.3);
             }
-            targets.forEach(t -> {
-                hit(owner, t, 75);
-                push(t, look, 3.5);
-            });
             sound(owner, SoundEvents.GENERIC_EXPLODE, 3, 0.5F);
-            sound(owner, SoundEvents.LIGHTNING_BOLT_THUNDER, 3, 0.7F);
+            LivingEntity t = nearest();
+            if (t != null) punch(owner, t, fwd);
+        }
+
+        /** Зона удара: 20 блоков вперёд, 10 блоков в ширину (по 5 в каждую сторону), 5 блоков вверх. */
+        private void telegraph() {
+            // Нижний и верхний контуры, а также вертикальные рёбра по углам и по длине
+            for (double f = 0; f <= 20; f += 1) {
+                for (double side : new double[]{-5, 5}) {
+                    particles(level, ParticleTypes.END_ROD, origin.add(fwd.scale(f)).add(right.scale(side)).add(0, 0.2, 0), 1, 0, 0);
+                    particles(level, ParticleTypes.END_ROD, origin.add(fwd.scale(f)).add(right.scale(side)).add(0, 5, 0), 1, 0, 0);
+                }
+            }
+            for (double side = -5; side <= 5; side += 1) {
+                particles(level, ParticleTypes.END_ROD, origin.add(fwd.scale(20)).add(right.scale(side)).add(0, 0.2, 0), 1, 0, 0);
+                particles(level, ParticleTypes.END_ROD, origin.add(fwd.scale(20)).add(right.scale(side)).add(0, 5, 0), 1, 0, 0);
+            }
+            for (double y = 0.2; y <= 5; y += 1) {
+                for (double side : new double[]{-5, 5}) {
+                    particles(level, ParticleTypes.END_ROD, origin.add(fwd.scale(20)).add(right.scale(side)).add(0, y, 0), 1, 0, 0);
+                }
+            }
+        }
+
+        /** Ближайшее существо внутри полосы. */
+        private LivingEntity nearest() {
+            LivingEntity best = null;
+            double bestF = Double.MAX_VALUE;
+            for (LivingEntity e : level.getEntitiesOfClass(LivingEntity.class, new AABB(origin, origin).inflate(22), e -> canHit(owner, e))) {
+                Vec3 rel = e.position().subtract(origin);
+                double f = rel.dot(fwd), l = rel.dot(right);
+                double h = e.getY() - origin.y;
+                // Внутри зоны: 0–20 вперёд, ±5 в ширину, до 5 блоков вверх
+                if (f > 0 && f <= 20 && Math.abs(l) <= 5 && h >= -0.5 && h <= 5 && f < bestF) {
+                    bestF = f;
+                    best = e;
+                }
+            }
+            return best;
+        }
+    }
+
+    /** Удар серьёзного удара по цели: щит Годжо полностью убирает урон, обычный щит ломается. */
+    static void punch(ServerPlayer owner, LivingEntity t, Vec3 fwd) {
+        if (t instanceof ServerPlayer sp && find(sp, Shield.class) != null) return;
+        if (t.isBlocking()) {
+            if (t instanceof Player pl) breakShield(pl);
+            hitRaw(owner, t, t.getMaxHealth() * 0.05F);
+            return;
+        }
+        // Без щита: сильные теряют 75% здоровья, слабые умирают сразу
+        boolean strong = t instanceof ServerPlayer v
+                ? Data.get(v).getInt("level") >= Data.UNLOCK[0]
+                : t.getMaxHealth() >= 301;
+        push(t, fwd, 1.0);
+        float left = strong ? t.getHealth() - t.getMaxHealth() * 0.75F : 0;
+        if (left > 0) {
+            t.setHealth(left);
+        } else {
+            t.hurt(t.damageSources().genericKill(), Float.MAX_VALUE);
+        }
+    }
+
+    /** Щит Майнкрафта ломается сразу. */
+    static void breakShield(Player pl) {
+        ItemStack used = pl.getUseItem();
+        if (used.is(Items.SHIELD)) {
+            pl.stopUsingItem();
+            used.shrink(1);
+            pl.level().playSound(null, pl.getX(), pl.getY(), pl.getZ(), SoundEvents.SHIELD_BREAK, SoundSource.PLAYERS, 1, 1);
         }
     }
 
@@ -537,33 +626,87 @@ public class Abilities {
 
     static class Death extends Task {
         final LivingEntity target;
+        // Какая способность поставила отметку: тетрадь смерти или серьёзный удар Сайтамы
+        final Data.Ability kind;
+        final int cdSeconds;
         boolean cancelled;
+        // Цель умерла раньше, чем подействовала тетрадь: отката не будет
+        boolean targetGone;
+        // Откат начинается через 40 секунд реального времени после записи, даже если цель ещё умирает
+        int realTicks;
+        boolean cooldownSet;
+        // Прогресс отсчёта: в области замедления идёт в 12 раз медленнее
+        double progress;
 
         Death(ServerPlayer p, LivingEntity target) {
-            super(p, 800); // 40 секунд
+            this(p, target, Data.Ability.DEATH_NOTE, 600);
+        }
+
+        Death(ServerPlayer p, LivingEntity target, Data.Ability kind, int cdSeconds) {
+            super(p, 800); // 40 секунд обычного времени
             this.target = target;
+            this.kind = kind;
+            this.cdSeconds = cdSeconds;
+        }
+
+        @Override
+        boolean done() {
+            return progress >= life;
+        }
+
+        /** Запись сорвана: эффекта нет, и если откат уже начался, он снимается. */
+        void cancel() {
+            cancelled = true;
+            if (cooldownSet) clearCooldown();
+        }
+
+        private void clearCooldown() {
+            Data.get(owner).putLong("cd" + kind.ordinal(), 0);
+            Net.sync(owner);
+        }
+
+        @Override
+        void advance() {
+            progress += isInSlow(target) ? 1.0 / 12 : 1;
         }
 
         @Override
         void tick() {
+            realTicks++;
+            if (!target.isAlive() && !targetGone) {
+                targetGone = true;
+                progress = life; // запись закончилась без действия тетради
+                if (cooldownSet) clearCooldown();
+            }
+            if (!cooldownSet && !cancelled && !targetGone && realTicks >= 800) {
+                cooldownSet = true;
+                String cd = "cd" + kind.ordinal();
+                Data.get(owner).putLong(cd, level.getGameTime() + 20L * cdSeconds);
+                Net.sync(owner);
+            }
             if (age % 20 == 0 && target instanceof ServerPlayer victim) {
-                victim.displayClientMessage(Component.literal("Твоё имя записано: " + (life - age) / 20
+                victim.displayClientMessage(Component.literal((kind == Data.Ability.DEATH_NOTE ? "Твоё имя записано: " : "Удар Сайтамы настигнет тебя через ") + (int) ((life - progress) / 20)
                         + " сек. Ударь " + owner.getName().getString() + ", чтобы отменить"), true);
             }
         }
 
         @Override
         void end() {
-            if (cancelled || age < life || !target.isAlive()) return;
+            // Отката нет, если запись отменили, цель умерла не от тетради или запись не дописана
+            if (cancelled || targetGone || !done() || !target.isAlive()) return;
+
+            // Сильная цель: мобы с 301+ HP и игроки с 80+ уровнем. Слабые умирают сразу.
             boolean strong = target instanceof ServerPlayer victim
                     ? Data.get(victim).getInt("level") >= Data.UNLOCK[0]
-                    : target.getMaxHealth() >= 101;
-            float left = strong ? target.getHealth() - target.getMaxHealth() / 2 : 0;
+                    : target.getMaxHealth() >= 301;
+            // Сильная цель теряет 75% максимального здоровья
+            float left = strong ? target.getHealth() - target.getMaxHealth() * 0.75F : 0;
             if (left > 0) {
                 target.setHealth(left);
             } else {
                 target.hurt(target.damageSources().genericKill(), Float.MAX_VALUE);
             }
+
         }
     }
 

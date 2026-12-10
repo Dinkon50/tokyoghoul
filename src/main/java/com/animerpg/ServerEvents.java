@@ -109,7 +109,7 @@ public class ServerEvents {
             return;
         }
         data.putFloat("ult", 0);
-        data.putLong(cd, now + 20L * Data.Ability.DEATH_NOTE.cooldown);
+        // Откат тетради начнётся не сейчас, а когда запись закончится (см. Abilities.Death.end)
         Net.sync(p);
     }
 
@@ -169,7 +169,7 @@ public class ServerEvents {
         }
         // Для шейдера серого мира на клиенте
         data.putBoolean("inSlow", Abilities.isInSlow(p));
-        if (Data.passive(p, Data.Ability.SPEED)) Abilities.effect(p, MobEffects.MOVEMENT_SPEED, 30, 1);
+        if (Data.passive(p, Data.Ability.SPEED)) Abilities.effect(p, MobEffects.MOVEMENT_SPEED, 30, 2);
 
         LivingEntity seen = Abilities.look(p, 12);
         if (seen != null) {
@@ -221,7 +221,7 @@ public class ServerEvents {
     public static void hurt(LivingHurtEvent event) {
         if (event.getSource().getEntity() instanceof ServerPlayer p && Data.passive(p, Data.Ability.VAMPIRISM)) {
             // Вампиризм: часть удара возвращается здоровьем сразу, во время The World вдвое сильнее
-            float heal = event.getAmount() * (Abilities.isWorldActive(p) ? 1.0F : 0.5F);
+            float heal = event.getAmount() * (Abilities.isWorldActive(p) ? 1.5F : 0.75F);
             p.heal(heal);
         }
         if (event.getSource().getEntity() instanceof ServerPlayer p && Data.passive(p, Data.Ability.GENIUS)) {
@@ -238,12 +238,14 @@ public class ServerEvents {
         if (event.getSource().getEntity() instanceof ServerPlayer p && p != event.getEntity()) {
             // Удар по владельцу тетради отменяет запись
             for (Abilities.Task t : Abilities.TASKS) {
-                if (t instanceof Abilities.Death d && d.target == p && d.owner == event.getEntity()) d.cancelled = true;
+                if (t instanceof Abilities.Death d && d.target == p && d.owner == event.getEntity()) d.cancel();
             }
             CompoundTag data = Data.get(p);
             data.putLong("combatUntil", now + 200);
             if (Data.unlocked(data, 0) && now >= data.getLong("ultUntil")) {
                 float gain = Math.min(event.getAmount(), event.getEntity().getHealth()) * 0.5F;
+                // Тетрадь копится в 2,5 раза дольше остальных ульт
+                if (Data.inSlot(data, 0) == Data.Ability.DEATH_NOTE) gain *= 0.4F;
                 if (Data.passive(p, Data.Ability.GENIUS) && Abilities.find(p, Abilities.SlowArea.class) == null) gain *= 1.5F;
                 data.putFloat("ult", Math.min(100F, data.getFloat("ult") + gain));
             }

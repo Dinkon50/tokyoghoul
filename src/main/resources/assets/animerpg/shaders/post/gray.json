@@ -1,9 +1,14 @@
 {
-  "targets": [],
+  "targets": ["swap"],
   "passes": [
     {
       "name": "animerpg:gray",
       "intarget": "minecraft:main",
+      "outtarget": "swap"
+    },
+    {
+      "name": "animerpg:copy",
+      "intarget": "swap",
       "outtarget": "minecraft:main"
     }
   ]

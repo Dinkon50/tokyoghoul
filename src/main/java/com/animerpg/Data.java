@@ -55,7 +55,7 @@ public class Data {
         VOID("Необъятная бездна", Type.ULT, 0, 0),
         SHRINE("Malevolent Shrine", Type.ULT, 0, 0),
         TIME_STOP("Остановка времени (Джотаро)", Type.ULT, 5, 0),
-        SERIOUS_PUNCH("Серьёзный удар", Type.ULT, 0, 0),
+        SERIOUS_PUNCH("Серьёзный удар", Type.ULT, 760, 0),
         DEATH_NOTE("Тетрадь смерти", Type.ULT, 600, 0),
         SUSANOO("Сусаноо", Type.ULT, 0, 0),
         THE_WORLD("The World (ДИО)", Type.ULT, 0, 0),

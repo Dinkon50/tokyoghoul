@@ -82,8 +82,14 @@ public class Client {
             remember(mc);
             boolean slow = Net.client.getBoolean("inSlow");
             if (slow != grayOn) {
-                if (slow) mc.gameRenderer.loadEffect(GRAY);
-                else mc.gameRenderer.shutdownEffect();
+                try {
+                    if (slow) mc.gameRenderer.loadEffect(GRAY);
+                    else mc.gameRenderer.shutdownEffect();
+                } catch (RuntimeException e) {
+                    // Если шейдер не загрузился, мир остаётся обычным, а не чёрным
+                    mc.gameRenderer.shutdownEffect();
+                    slow = false;
+                }
                 grayOn = slow;
             }
             while (DASH.consumeClick()) Net.send(new Net.Dash());
