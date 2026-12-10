@@ -161,7 +161,7 @@ public class RpgScreen extends Screen {
         g.drawString(font, "УЛЬТА", x + 14, y + 154, 0xFFC83D);
         g.drawString(font, "ОБЫЧНЫЕ", slotX(1), y + 154, 0x8A5CFF);
         g.drawString(font, "ПАССИВНЫЕ", slotX(4), y + 154, 0x3DDC97);
-        Component tip = null;
+        
         for (int i = 0; i < 6; i++) {
             int sx = slotX(i), sy = y + 167;
             boolean open = Data.unlocked(data, i);
