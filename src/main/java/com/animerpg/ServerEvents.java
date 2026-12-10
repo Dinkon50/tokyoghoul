@@ -14,6 +14,8 @@ import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.MobType;
 import net.minecraft.world.entity.player.Player;
 import net.minecraftforge.event.RegisterCommandsEvent;
+import net.minecraftforge.event.entity.player.PlayerInteractEvent;
+import net.minecraft.world.level.block.Blocks;
 import net.minecraftforge.event.TickEvent;
 import net.minecraftforge.event.entity.living.LivingAttackEvent;
 import net.minecraftforge.event.entity.living.LivingDamageEvent;
@@ -133,6 +135,13 @@ public class ServerEvents {
     }
 
     @SubscribeEvent
+    public static void clue(PlayerInteractEvent.RightClickBlock event) {
+        if (event.getEntity() instanceof ServerPlayer p && event.getLevel().getBlockState(event.getPos()).is(Blocks.BOOKSHELF)) {
+            Teachers.onClue(p, event.getPos());
+        }
+    }
+
+    @SubscribeEvent
     public static void serverTick(TickEvent.ServerTickEvent event) {
         if (event.phase == TickEvent.Phase.END) Abilities.serverTick();
     }
@@ -148,10 +157,11 @@ public class ServerEvents {
         if (p.tickCount % 10 != 0) return;
         CompoundTag data = Data.get(p);
         Progress.apply(p);
+        Teachers.onTick(p);
         boolean genius = Data.passive(p, Data.Ability.GENIUS);
         data.putInt("aura", Math.min(Data.maxAura(data), data.getInt("aura") + (genius ? 2 : 1)));
         if (Data.passive(p, Data.Ability.REGEN) && p.tickCount % 40 == 0 && p.getHealth() < p.getMaxHealth() && spend(data, 2)) {
-            p.heal(1.0F);
+            p.heal(1.5F);
         }
         // Вампиризм: на солнце горишь; во время The World солнце не страшно
         if (Data.passive(p, Data.Ability.VAMPIRISM) && isSunny(p) && !Abilities.isWorldActive(p)) {
@@ -165,6 +175,7 @@ public class ServerEvents {
         if (seen != null) {
             CompoundTag list = data.getCompound("seen");
             if (list.size() > 100) list = new CompoundTag();
+            if (!list.getBoolean(seen.getUUID().toString())) Teachers.onSee(p, seen);
             list.putBoolean(seen.getUUID().toString(), true);
             data.put("seen", list);
             if (genius) {

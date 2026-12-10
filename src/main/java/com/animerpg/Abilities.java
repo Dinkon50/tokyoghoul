@@ -156,23 +156,23 @@ public class Abilities {
             case SLASH -> {
                 Set<LivingEntity> targets = new HashSet<>();
                 for (double d = 1; d <= 12; d++) targets.addAll(around(p, eye.add(look.scale(d)), 1.8));
-                targets.stream().filter(p::hasLineOfSight).forEach(t -> hit(p, t, 8));
+                targets.stream().filter(p::hasLineOfSight).forEach(t -> hit(p, t, 10));
                 fx(p, Net.SLASH, eye.add(look.scale(5)), 5, 8);
                 sound(p, SoundEvents.PLAYER_ATTACK_SWEEP, 1, 0.6F);
             }
             case PUNCH -> {
                 LivingEntity t = look(p, 4.5);
                 if (t == null) return false;
-                hit(p, t, 12);
-                push(t, look, 1.8);
+                hit(p, t, 15);
+                push(t, look, 2.2);
                 particles(p.serverLevel(), ParticleTypes.EXPLOSION, t.getEyePosition(), 3, 0.4, 0);
                 sound(p, SoundEvents.GENERIC_EXPLODE, 0.7F, 1.6F);
             }
             case BITE -> {
                 LivingEntity t = look(p, 3.5);
                 if (t == null) return false;
-                hit(p, t, 7);
-                p.heal(4);
+                hit(p, t, 9);
+                p.heal(5);
                 particles(p.serverLevel(), ParticleTypes.DAMAGE_INDICATOR, t.getEyePosition(), 12, 0.3, 0.2);
                 sound(p, SoundEvents.PLAYER_ATTACK_CRIT, 1, 0.7F);
             }
@@ -232,8 +232,13 @@ public class Abilities {
 
         @Override
         void tick() {
-            for (Projectile pr : level.getEntitiesOfClass(Projectile.class, owner.getBoundingBox().inflate(2.5))) {
+            for (Projectile pr : level.getEntitiesOfClass(Projectile.class, owner.getBoundingBox().inflate(3))) {
                 if (pr.getOwner() != owner) pr.setDeltaMovement(Vec3.ZERO);
+            }
+            // Отталкивает врагов, которые подошли вплотную
+            for (LivingEntity e : around(owner, owner.position(), 2.5)) {
+                Vec3 away = e.position().subtract(owner.position());
+                if (away.lengthSqr() > 0.01) push(e, away.normalize(), 0.6);
             }
             for (int i = 0; i < 6; i++) {
                 double a = age * 0.3 + i * Math.PI / 3;
@@ -253,7 +258,7 @@ public class Abilities {
                 particles(level, ParticleTypes.CRIT, owner.getEyePosition().add(look.scale(d)), 1, 0.15, 0);
             }
             LivingEntity t = look(owner, 20);
-            if (t != null) hit(owner, t, 2);
+            if (t != null) hit(owner, t, 3);
             sound(owner, SoundEvents.ARROW_SHOOT, 0.5F, 1.8F);
         }
     }
@@ -267,7 +272,7 @@ public class Abilities {
             around(owner, owner.position(), 8).stream().limit(3).forEach(t -> {
                 particles(level, ParticleTypes.POOF, t.position().add(0.8, 1, 0), 20, 0.3, 0.03);
                 particles(level, ParticleTypes.SWEEP_ATTACK, t.getEyePosition(), 1, 0, 0);
-                hit(owner, t, 3);
+                hit(owner, t, 4);
             });
         }
     }
@@ -285,8 +290,8 @@ public class Abilities {
             List<LivingEntity> targets = around(owner, at, 2);
             if (targets.isEmpty()) return;
             targets.forEach(t -> {
-                hit(owner, t, 10);
-                push(t, owner.getLookAngle(), 1.2);
+                hit(owner, t, 13);
+                push(t, owner.getLookAngle(), 1.5);
             });
             particles(level, ParticleTypes.FLASH, at, 1, 0, 0);
             sound(owner, SoundEvents.GENERIC_EXPLODE, 0.8F, 1.4F);
@@ -504,8 +509,8 @@ public class Abilities {
                 particles(level, ParticleTypes.CLOUD, at, 25, 1 + d * 0.1, 0.4);
             }
             targets.forEach(t -> {
-                hit(owner, t, 60);
-                push(t, look, 3);
+                hit(owner, t, 75);
+                push(t, look, 3.5);
             });
             sound(owner, SoundEvents.GENERIC_EXPLODE, 3, 0.5F);
             sound(owner, SoundEvents.LIGHTNING_BOLT_THUNDER, 3, 0.7F);
@@ -521,8 +526,8 @@ public class Abilities {
             particles(level, ParticleTypes.WITCH, owner.position().add(0, 2, 0), 8, 1.2, 0);
             if (age % 30 != 15) return;
             for (LivingEntity t : around(owner, owner.position(), 7)) {
-                hit(owner, t, 12);
-                push(t, t.position().subtract(owner.position()).normalize(), 1);
+                hit(owner, t, 16);
+                push(t, t.position().subtract(owner.position()).normalize(), 1.2);
             }
             sound(owner, SoundEvents.PLAYER_ATTACK_SWEEP, 2, 0.4F);
         }

@@ -154,7 +154,7 @@ public class RpgScreen extends Screen {
             frame(g, p[0], p[1], 24, 24, a == held ? 0xFFFFFFFF : hover ? 0xFFFFD76A : known ? 0xFF6A58A0 : 0xFF333333);
             icon(g, a, p[0] + 1, p[1] + 1, 22);
             if (!known) g.fill(p[0], p[1], p[0] + 24, p[1] + 24, 0xD0000000);
-            if (hover) tip = Component.literal(a.title + (known ? "" : " (не изучено)"));
+            if (hover) tip = Component.literal(a.title + (known ? "" : " (не изучено)") + ": " + a.description());
         }
         g.drawString(font, "Перетащи в ячейку. ПКМ по ячейке — убрать", x + 14, y + 141, 0x9990B0);
         // Ячейки способностей
@@ -175,7 +175,7 @@ public class RpgScreen extends Screen {
                 g.drawCenteredString(font, open ? "+" : "ур. " + Data.UNLOCK[i], sx + 18, sy + 14, 0x888888);
             }
             if (hover) tip = Component.literal(!open ? "Откроется на " + Data.UNLOCK[i] + " уровне"
-                    : a == Data.Ability.NONE ? "Пустая ячейка" : a.title);
+                    : a == Data.Ability.NONE ? "Пустая ячейка" : a.title + ": " + a.description());
         }
         if (held != null) icon(g, held, mouseX - 10, mouseY - 10, 20);
         else if (tip != null) g.renderTooltip(font, tip, mouseX, mouseY);
