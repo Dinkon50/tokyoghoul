@@ -80,18 +80,7 @@ public class Client {
             Minecraft mc = Minecraft.getInstance();
             if (event.phase != TickEvent.Phase.END || mc.player == null) return;
             remember(mc);
-            boolean slow = Net.client.getBoolean("inSlow");
-            if (slow != grayOn) {
-                try {
-                    if (slow) mc.gameRenderer.loadEffect(GRAY);
-                    else mc.gameRenderer.shutdownEffect();
-                } catch (RuntimeException e) {
-                    // Если шейдер не загрузился, мир остаётся обычным, а не чёрным
-                    mc.gameRenderer.shutdownEffect();
-                    slow = false;
-                }
-                grayOn = slow;
-            }
+
             while (DASH.consumeClick()) Net.send(new Net.Dash());
             doubleJump(mc);
             while (MENU.consumeClick()) mc.setScreen(new RpgScreen());
@@ -239,7 +228,8 @@ public class Client {
         String name = hit.getEntity().getName().getString();
         SEEN.remove(name);
         SEEN.put(name, hit.getEntity().getUUID());
-        if (SEEN.size() > 20) SEEN.remove(SEEN.keySet().iterator().next());
+        // На экране записи — до 100 целей, самая давняя уходит первой
+        if (SEEN.size() > 100) SEEN.remove(SEEN.keySet().iterator().next());
     }
 
     private static class Note extends Screen {

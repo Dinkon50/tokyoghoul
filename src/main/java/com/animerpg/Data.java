@@ -8,30 +8,63 @@ public class Data {
     // Ячейки: 0 — ультимейт, 1-3 — обычные, 4-5 — пассивные
     public static final int[] UNLOCK = {80, 1, 20, 60, 1, 40};
     public static final int MAX_AURA = 100;
+    /** Стоимость улучшения ультимейта на один уровень в очках боссов. */
+    public static final int UPGRADE_COST = 3;
 
-    public static final int STAT_CAP = 25;
+    /** Уровень улучшения ультимейта: 0 — обычный, 1 — улучшенный. */
+    public static int ultLevel(CompoundTag data, Ability a) {
+        return data.getInt("uLv" + a.ordinal());
+    }
+
+    public static final int STAT_CAP = 50;
+    /** Очки прокачки: 100 за уровни, до 50 за задания, боссов и награды. Всего не больше 150. */
+    public static final int BONUS_CAP = 50;
     public static final int MAX_LEVEL = 100;
     public static final int DASH_COST = 2, JUMP_COST = 3;
 
-    /** Очки способностей: одно за каждый уровень (после первого). */
-    public static int skillPoints(CompoundTag data) {
+    /**
+     * Сколько процентов тратимого голода экономит пассивка.
+     * Обычная (гуль) — 10%, необычные (Годжо, ДИО) — 15%, редкая (L) — 25%.
+     */
+    public static int passiveSave(Ability a) {
+        return switch (a) {
+            case GENIUS -> 25;
+            case REGEN, VAMPIRISM, SPIRIT_PRESSURE -> 15;
+            case GOMU_BODY -> 25;
+            default -> 10;
+        };
+    }
+
+    /** Очки за уровни: по одному на каждый уровень, всего 100 на 100 уровне. */
+    public static int levelPoints(CompoundTag data) {
+        return Math.min(data.getInt("level"), MAX_LEVEL);
+    }
+
+    /** Бонусные очки за задания, боссов и награды, не больше BONUS_CAP. */
+    public static int bonusPoints(CompoundTag data) {
+        return Math.min(BONUS_CAP, data.getInt("bonus"));
+    }
+
+    /** Общий пул очков прокачки: уровни + бонусы минус всё, что уже потрачено на характеристики и навыки движения. */
+    public static int points(CompoundTag data) {
         int spent = (data.getBoolean("dash") ? DASH_COST : 0) + (data.getBoolean("djump") ? JUMP_COST : 0);
-        return Math.max(0, data.getInt("level") - 1 - spent);
+        for (int i = 0; i < 4; i++) spent += data.getInt("stat" + i);
+        return Math.max(0, levelPoints(data) + bonusPoints(data) - spent);
+    }
+
+    /** Очки, которыми можно тратить на навыки движения: тот же общий пул. */
+    public static int skillPoints(CompoundTag data) {
+        return points(data);
     }
 
     // Характеристики: 0 здоровье, 1 сила, 2 скорость, 3 аура
-    public static int points(CompoundTag data) {
-        int spent = 0;
-        for (int i = 0; i < 4; i++) spent += data.getInt("stat" + i);
-        return Math.max(0, data.getInt("level") - 1 - spent);
-    }
 
     public static int xpNeed(int level) {
         return 20 + level * 5;
     }
 
     public static int maxAura(CompoundTag data) {
-        return MAX_AURA + 5 * data.getInt("stat3");
+        return MAX_AURA + 6 * data.getInt("stat3");
     }
 
     public enum Type { ULT, NORMAL, PASSIVE }
@@ -54,12 +87,24 @@ public class Data {
         GENIUS("Гений", Type.PASSIVE, 0, 0),
         VOID("Необъятная бездна", Type.ULT, 0, 0),
         SHRINE("Malevolent Shrine", Type.ULT, 0, 0),
-        TIME_STOP("Остановка времени (Джотаро)", Type.ULT, 5, 0),
+        TIME_STOP("Остановка времени (Джотаро)", Type.ULT, 2, 0),
         SERIOUS_PUNCH("Серьёзный удар", Type.ULT, 760, 0),
         DEATH_NOTE("Тетрадь смерти", Type.ULT, 600, 0),
         SUSANOO("Сусаноо", Type.ULT, 0, 0),
         THE_WORLD("The World (ДИО)", Type.ULT, 0, 0),
-        VAMPIRISM("Вампиризм (ДИО)", Type.PASSIVE, 0, 0);
+        VAMPIRISM("Вампиризм (ДИО)", Type.PASSIVE, 0, 0),
+        GETSUGA("Гэцуга Тэнсё", Type.NORMAL, 6, 25),
+        SPIRIT_PRESSURE("Духовное давление", Type.PASSIVE, 0, 0),
+        BANKAI("Банкай", Type.ULT, 0, 0),
+        PLASTIC_BODY("Пластичное тело", Type.NORMAL, 5, 20),
+        MUTABILITY("Изменчивость", Type.PASSIVE, 0, 0),
+        FACELESS_CITY("Безликий город", Type.ULT, 0, 0),
+        RUBBER_FIST("Резиновый кулак", Type.NORMAL, 5, 20),
+        GOMU_BODY("Резиновое тело", Type.PASSIVE, 0, 0),
+        GEAR5("Гир 5", Type.ULT, 0, 0),
+        ONE_FOR_ALL("Один за всех", Type.NORMAL, 6, 25),
+        QUIRK("Квирк", Type.PASSIVE, 0, 0),
+        FULL_POWER("Полная мощность", Type.ULT, 0, 0);
 
         public final String title;
         public final Type type;
@@ -90,6 +135,18 @@ public class Data {
                 case SUSANOO -> "Ульта: гигантский дух, который бьёт всех рядом и защищает тебя. 15 секунд.";
                 case THE_WORLD -> "Ульта: останавливает время на 9 секунд, пока все заморожены.";
                 case VAMPIRISM -> "Пассивка: часть урона возвращается тебе лечением, но на солнце ты горишь. Во время The World лечит вдвое сильнее.";
+                case GETSUGA -> "Волна силы перед тобой на 20 блоков: бьёт всех на пути. Под Банкаем урон втрое.";
+                case SPIRIT_PRESSURE -> "Пассивка: +10% урона, пока твоё здоровье выше половины.";
+                case BANKAI -> "Ульта: на 15 секунд даёт скорость и усиливает Гэцугу втрое.";
+                case PLASTIC_BODY -> "Рывок вперёд: отбрасывает всех на пути.";
+                case MUTABILITY -> "Пассивка: после каждого твоего удара восстанавливает 2 Ауры.";
+                case FACELESS_CITY -> "Ульта: на 10 секунд враги рядом теряют тебя из виду и получают на 30% больше урона.";
+                case RUBBER_FIST -> "Удар на длину руки (до 8 блоков) с сильным отбрасыванием.";
+                case GOMU_BODY -> "Пассивка: на 15% меньше урона от ударов (не от снарядов).";
+                case GEAR5 -> "Ульта: 12 секунд скорость и быстрые атаки, в начале ты на 3 секунды невидим.";
+                case ONE_FOR_ALL -> "Мощный удар по цели в прицеле (до 5 блоков), но отдача отбрасывает и тебя.";
+                case QUIRK -> "Пассивка: после обычной способности на 3 секунды получаешь скорость.";
+                case FULL_POWER -> "Ульта: огромный удар по цели в прицеле и отбрасывание всех рядом.";
                 case NONE -> "Пустая ячейка.";
             };
         }

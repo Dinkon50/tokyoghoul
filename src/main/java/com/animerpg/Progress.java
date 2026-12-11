@@ -69,8 +69,8 @@ public class Progress {
 
     static void apply(ServerPlayer p) {
         CompoundTag data = Data.get(p);
-        set(p, Attributes.MAX_HEALTH, HEALTH, data.getInt("stat0"), AttributeModifier.Operation.ADDITION);
-        set(p, Attributes.MOVEMENT_SPEED, SPEED, 0.01 * data.getInt("stat2"), AttributeModifier.Operation.MULTIPLY_BASE);
+        set(p, Attributes.MAX_HEALTH, HEALTH, 2.0 * data.getInt("stat0"), AttributeModifier.Operation.ADDITION);
+        set(p, Attributes.MOVEMENT_SPEED, SPEED, 0.02 * data.getInt("stat2"), AttributeModifier.Operation.MULTIPLY_BASE);
         if (p.getHealth() > p.getMaxHealth()) p.setHealth(p.getMaxHealth());
     }
 
@@ -86,7 +86,7 @@ public class Progress {
     @SubscribeEvent
     public static void strength(LivingHurtEvent event) {
         if (event.getSource().getEntity() instanceof ServerPlayer p) {
-            event.setAmount(event.getAmount() * (1 + 0.02F * Data.get(p).getInt("stat1")));
+            event.setAmount(event.getAmount() * (1 + 0.03F * Data.get(p).getInt("stat1")));
         }
     }
 

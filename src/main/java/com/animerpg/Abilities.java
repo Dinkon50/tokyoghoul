@@ -13,6 +13,7 @@ import net.minecraft.world.effect.MobEffectInstance;
 import net.minecraft.world.effect.MobEffects;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.entity.Mob;
 import net.minecraft.world.entity.decoration.ArmorStand;
 import net.minecraft.world.entity.ai.attributes.AttributeInstance;
 import net.minecraft.world.entity.ai.attributes.AttributeModifier;
@@ -78,7 +79,7 @@ public class Abilities {
 
     /** Активна ли у игрока остановка времени ДИО (для пассивки Вампиризм). */
     static boolean isWorldActive(ServerPlayer p) {
-        for (Task t : TASKS) if (t.owner == p && t instanceof TimeStop ts && ts.life == 180) return true;
+        for (Task t : TASKS) if (t.owner == p && t instanceof TimeStop ts && ts.world) return true;
         return false;
     }
 
@@ -197,6 +198,38 @@ public class Abilities {
             }
             case SHARDS -> TASKS.add(new Shards(p));
             case CLONES -> TASKS.add(new Clones(p));
+            case GETSUGA -> {
+                // Волна силы: всё на линии взгляда до 20 блоков
+                int mult = find(p, Bankai.class) != null ? 3 : 1;
+                Set<LivingEntity> hitSet = new HashSet<>();
+                for (double d = 2; d <= 20; d += 1.5) hitSet.addAll(around(p, eye.add(look.scale(d)), 2.2));
+                hitSet.stream().filter(p::hasLineOfSight).forEach(t -> hit(p, t, 14 * mult));
+                fx(p, Net.SLASH, eye.add(look.scale(10)), 10, 10);
+                sound(p, SoundEvents.PLAYER_ATTACK_SWEEP, 1.2F, 0.5F);
+            }
+            case PLASTIC_BODY -> {
+                TASKS.add(new PlasticDash(p, look));
+                sound(p, SoundEvents.ENDERMAN_TELEPORT, 0.6F, 1.6F);
+            }
+            case RUBBER_FIST -> {
+                LivingEntity t = look(p, 8);
+                if (t == null) return false;
+                hit(p, t, 12);
+                push(t, look, 2.5);
+                particles(p.serverLevel(), ParticleTypes.EXPLOSION, t.getEyePosition(), 2, 0.3, 0);
+                sound(p, SoundEvents.GENERIC_EXPLODE, 0.5F, 1.9F);
+            }
+            case ONE_FOR_ALL -> {
+                LivingEntity t = look(p, 5);
+                if (t == null) return false;
+                hit(p, t, 18);
+                push(t, look, 2.0);
+                // Отдача: сам отлетаешь назад
+                p.setDeltaMovement(-look.x * 0.8, 0.3, -look.z * 0.8);
+                p.hurtMarked = true;
+                particles(p.serverLevel(), ParticleTypes.EXPLOSION_EMITTER, t.getEyePosition(), 1, 0, 0);
+                sound(p, SoundEvents.GENERIC_EXPLODE, 1.0F, 0.7F);
+            }
             case RASENGAN -> {
                 p.setDeltaMovement(look.x * 1.4, 0.2, look.z * 1.4);
                 p.hurtMarked = true;
@@ -243,6 +276,80 @@ public class Abilities {
         void tick() {
             owner.setDeltaMovement(direction.x * 0.85, owner.getDeltaMovement().y, direction.z * 0.85);
             owner.hurtMarked = true;
+        }
+    }
+
+    static final UUID GEAR_SPEED = UUID.fromString("6c1f0a52-8f0e-4d55-9f55-1a2b3c4d5e20");
+
+    /** Банкай: скорость на 15 секунд. Пока действует, Гэцуга втрое сильнее. */
+    static class Bankai extends Task {
+        Bankai(ServerPlayer p) { super(p, 300); }
+
+        @Override
+        void tick() {
+            effect(owner, MobEffects.MOVEMENT_SPEED, 30, 2);
+            particles(level, ParticleTypes.END_ROD, owner.position().add(0, 1, 0), 4, 0.8, 0.05);
+        }
+    }
+
+    /** Пластичное тело: рывок на несколько тиков, отбрасывает всех на пути. */
+    static class PlasticDash extends Task {
+        private final Vec3 dir;
+        private final Set<LivingEntity> hitOnce = new HashSet<>();
+
+        PlasticDash(ServerPlayer p, Vec3 look) {
+            super(p, 8);
+            Vec3 flat = new Vec3(look.x, 0, look.z);
+            this.dir = flat.lengthSqr() < 1e-4 ? new Vec3(0, 0, 1) : flat.normalize();
+        }
+
+        @Override
+        void tick() {
+            owner.setDeltaMovement(dir.x * 1.1, owner.getDeltaMovement().y, dir.z * 1.1);
+            owner.hurtMarked = true;
+            for (LivingEntity t : around(owner, owner.position().add(dir.scale(1.5)), 1.8)) {
+                if (hitOnce.add(t)) {
+                    hit(owner, t, 8);
+                    push(t, dir, 1.6);
+                }
+            }
+        }
+    }
+
+    /** Безликий город: враги рядом теряют цель. Игрок в зоне наносит им на 30% больше урона. */
+    static class FacelessCity extends Task {
+        FacelessCity(ServerPlayer p) { super(p, 200); }
+
+        @Override
+        void tick() {
+            for (LivingEntity e : around(owner, owner.position(), 16)) {
+                if (e instanceof Mob m) m.setTarget(null);
+            }
+            if (age % 10 == 0) particles(level, ParticleTypes.WITCH, owner.position().add(0, 1, 0), 10, 6, 0.01);
+        }
+    }
+
+    /** Гир 5: 12 секунд скорость и быстрые атаки; в начале 3 секунды невидимости. */
+    static class Gear5 extends Task {
+        Gear5(ServerPlayer p) { super(p, 240); }
+
+        @Override
+        void tick() {
+            if (age == 0) {
+                effect(owner, MobEffects.INVISIBILITY, 60, 0);
+                AttributeInstance attack = owner.getAttribute(Attributes.ATTACK_SPEED);
+                if (attack != null && attack.getModifier(GEAR_SPEED) == null) {
+                    attack.addPermanentModifier(new AttributeModifier(GEAR_SPEED, "animerpg_gear5", 1.0, AttributeModifier.Operation.ADDITION));
+                }
+            }
+            effect(owner, MobEffects.MOVEMENT_SPEED, 30, 1);
+            if (age % 10 == 0) particles(level, ParticleTypes.ELECTRIC_SPARK, owner.position().add(0, 1, 0), 6, 0.8, 0.1);
+        }
+
+        @Override
+        void end() {
+            AttributeInstance attack = owner.getAttribute(Attributes.ATTACK_SPEED);
+            if (attack != null) attack.removeModifier(GEAR_SPEED);
         }
     }
 
@@ -402,25 +509,26 @@ public class Abilities {
     // ---------- ультимейты ----------
 
     static void ult(ServerPlayer p, Data.Ability a) {
+        boolean up = Data.ultLevel(Data.get(p), a) >= 1;
         switch (a) {
             case VOID -> {
-                TASKS.add(new Domain(p, true));
-                fx(p, Net.VOID, p.position(), 12, 160);
+                TASKS.add(new Domain(p, true, up));
+                fx(p, Net.VOID, p.position(), up ? 15 : 12, up ? 240 : 160);
                 sound(p, SoundEvents.END_PORTAL_SPAWN, 1.5F, 0.7F);
             }
             case SHRINE -> {
-                TASKS.add(new Domain(p, false));
-                fx(p, Net.SHRINE, p.position(), 16, 160);
+                TASKS.add(new Domain(p, false, up));
+                fx(p, Net.SHRINE, p.position(), 16, up ? 240 : 160);
                 sound(p, SoundEvents.WITHER_SPAWN, 1.2F, 0.6F);
             }
             case TIME_STOP -> {
-                TASKS.add(new TimeStop(p, 100)); // 5 секунд
-                fx(p, Net.TIME, p.position(), 48, 100);
+                TASKS.add(new TimeStop(p, up ? 100 : 40, false)); // 2 секунды, улучшено — 5
+                fx(p, Net.TIME, p.position(), 48, up ? 100 : 40);
                 sound(p, SoundEvents.BELL_RESONATE, 2, 0.5F);
             }
             case THE_WORLD -> {
-                TASKS.add(new TimeStop(p, 180)); // 9 секунд
-                fx(p, Net.TIME, p.position(), 48, 180);
+                TASKS.add(new TimeStop(p, up ? 180 : 100, true)); // 5 секунд, улучшено — 9
+                fx(p, Net.TIME, p.position(), 48, up ? 180 : 100);
                 sound(p, SoundEvents.BELL_RESONATE, 2, 0.3F);
             }
             case SERIOUS_PUNCH -> {
@@ -428,9 +536,39 @@ public class Abilities {
                 fx(p, Net.PUNCH, p.getEyePosition(), 30, 70);
                 sound(p, SoundEvents.BEACON_ACTIVATE, 2, 0.5F);
             }
+            case BANKAI -> {
+                TASKS.add(new Bankai(p));
+                fx(p, Net.SUSANOO, p.position(), 4, 300);
+                sound(p, SoundEvents.BEACON_POWER_SELECT, 2, 0.5F);
+            }
+            case FACELESS_CITY -> {
+                TASKS.add(new FacelessCity(p));
+                fx(p, Net.VOID, p.position(), 16, 200);
+                sound(p, SoundEvents.ENDERMAN_STARE, 2, 0.5F);
+            }
+            case GEAR5 -> {
+                TASKS.add(new Gear5(p));
+                fx(p, Net.PUNCH, p.getEyePosition(), 12, 60);
+                sound(p, SoundEvents.BEACON_ACTIVATE, 2, 1.4F);
+            }
+            case FULL_POWER -> {
+                LivingEntity t = look(p, 12);
+                if (t != null) {
+                    hit(p, t, 40);
+                    push(t, p.getLookAngle(), 2.5);
+                }
+                for (LivingEntity e : around(p, p.position(), 6)) {
+                    if (e != t) {
+                        hit(p, e, 15);
+                        push(e, e.position().subtract(p.position()).normalize(), 2.0);
+                    }
+                }
+                fx(p, Net.PUNCH, p.getEyePosition(), 20, 60);
+                sound(p, SoundEvents.GENERIC_EXPLODE, 3, 0.4F);
+            }
             case SUSANOO -> {
-                TASKS.add(new Susanoo(p));
-                fx(p, Net.SUSANOO, p.position(), 7, 300);
+                TASKS.add(new Susanoo(p, up));
+                fx(p, Net.SUSANOO, p.position(), 7, up ? 400 : 300);
                 sound(p, SoundEvents.TRIDENT_THUNDER, 2, 0.6F);
             }
             default -> {}
@@ -439,26 +577,30 @@ public class Abilities {
 
     static class Domain extends Task {
         private final boolean voidDomain;
+        private final boolean up;
         private final Vec3 center;
+        private final double radius;
 
-        Domain(ServerPlayer p, boolean voidDomain) {
-            super(p, 160);
+        Domain(ServerPlayer p, boolean voidDomain, boolean up) {
+            super(p, up ? 240 : 160);
             this.voidDomain = voidDomain;
+            this.up = up;
             this.center = p.position();
+            this.radius = voidDomain ? (up ? 15 : 12) : 16;
         }
 
         @Override
         void tick() {
             if (voidDomain) {
-                for (LivingEntity t : around(owner, center, 12)) {
+                for (LivingEntity t : around(owner, center, radius)) {
                     FROZEN.add(t.getUUID());
-                    if (age % 20 == 0) hitRaw(owner, t, 2);
+                    if (age % 20 == 0) hitRaw(owner, t, up ? 4 : 2);
                 }
                 particles(level, ParticleTypes.END_ROD, center.add(0, 5, 0), 12, 5, 0.01);
             } else {
                 if (age % 10 == 0) {
-                    for (LivingEntity t : around(owner, center, 16)) {
-                        hit(owner, t, 4);
+                    for (LivingEntity t : around(owner, center, radius)) {
+                        hit(owner, t, up ? 6 : 4);
                         particles(level, ParticleTypes.SWEEP_ATTACK, t.getEyePosition(), 3, 0.5, 0);
                     }
                     sound(owner, SoundEvents.PLAYER_ATTACK_SWEEP, 1.5F, 0.5F);
@@ -471,7 +613,12 @@ public class Abilities {
     static class TimeStop extends Task {
         private final Map<Entity, Vec3[]> held = new HashMap<>(); // место и скорость
 
-        TimeStop(ServerPlayer p, int life) { super(p, life); }
+        final boolean world;
+
+        TimeStop(ServerPlayer p, int life, boolean world) {
+            super(p, life);
+            this.world = world;
+        }
 
         @Override
         void tick() {
@@ -511,9 +658,11 @@ public class Abilities {
     /** Серьёзный удар: 1 секунда предупреждения, потом удар по ближайшей цели в полосе перед игроком. */
     static class SeriousPunch extends Task {
         final Vec3 origin, fwd, right;
+        final boolean up;
 
         SeriousPunch(ServerPlayer p) {
-            super(p, 21);
+            super(p, 38);
+            up = Data.ultLevel(Data.get(p), Data.Ability.SERIOUS_PUNCH) >= 1; // 1,85 секунды предупреждения (37 тиков) и сам удар
             Vec3 look = p.getLookAngle();
             Vec3 flat = new Vec3(look.x, 0, look.z);
             fwd = flat.lengthSqr() < 1e-4 ? new Vec3(0, 0, 1) : flat.normalize();
@@ -523,7 +672,8 @@ public class Abilities {
 
         @Override
         void tick() {
-            if (age < 20) {
+            // 1,85 секунды (37 тиков) зона видна, потом удар
+            if (age < 37) {
                 telegraph();
                 return;
             }
@@ -534,7 +684,7 @@ public class Abilities {
             }
             sound(owner, SoundEvents.GENERIC_EXPLODE, 3, 0.5F);
             LivingEntity t = nearest();
-            if (t != null) punch(owner, t, fwd);
+            if (t != null) punch(owner, t, fwd, up);
         }
 
         /** Зона удара: 20 блоков вперёд, 10 блоков в ширину (по 5 в каждую сторону), 5 блоков вверх. */
@@ -576,7 +726,7 @@ public class Abilities {
     }
 
     /** Удар серьёзного удара по цели: щит Годжо полностью убирает урон, обычный щит ломается. */
-    static void punch(ServerPlayer owner, LivingEntity t, Vec3 fwd) {
+    static void punch(ServerPlayer owner, LivingEntity t, Vec3 fwd, boolean up) {
         if (t instanceof ServerPlayer sp && find(sp, Shield.class) != null) return;
         if (t.isBlocking()) {
             if (t instanceof Player pl) breakShield(pl);
@@ -584,9 +734,10 @@ public class Abilities {
             return;
         }
         // Без щита: сильные теряют 75% здоровья, слабые умирают сразу
+        // Улучшено: игроки все умирают, мобы до 600 HP умирают. Обычно: игроки от 80, мобы от 301 HP теряют 75%
         boolean strong = t instanceof ServerPlayer v
-                ? Data.get(v).getInt("level") >= Data.UNLOCK[0]
-                : t.getMaxHealth() >= 301;
+                ? (!up && Data.get(v).getInt("level") >= Data.UNLOCK[0])
+                : (up ? t.getMaxHealth() > 600 : t.getMaxHealth() >= 301);
         push(t, fwd, 1.0);
         float left = strong ? t.getHealth() - t.getMaxHealth() * 0.75F : 0;
         if (left > 0) {
@@ -607,7 +758,12 @@ public class Abilities {
     }
 
     static class Susanoo extends Task {
-        Susanoo(ServerPlayer p) { super(p, 300); }
+        private final boolean up;
+
+        Susanoo(ServerPlayer p, boolean up) {
+            super(p, up ? 400 : 300);
+            this.up = up;
+        }
 
         @Override
         void tick() {
@@ -615,7 +771,7 @@ public class Abilities {
             particles(level, ParticleTypes.WITCH, owner.position().add(0, 2, 0), 8, 1.2, 0);
             if (age % 30 != 15) return;
             for (LivingEntity t : around(owner, owner.position(), 7)) {
-                hit(owner, t, 16);
+                hit(owner, t, up ? 22 : 16);
                 push(t, t.position().subtract(owner.position()).normalize(), 1.2);
             }
             sound(owner, SoundEvents.PLAYER_ATTACK_SWEEP, 2, 0.4F);
@@ -626,9 +782,9 @@ public class Abilities {
 
     static class Death extends Task {
         final LivingEntity target;
-        // Какая способность поставила отметку: тетрадь смерти или серьёзный удар Сайтамы
         final Data.Ability kind;
         final int cdSeconds;
+        final boolean up; // тетрадь улучшена
         boolean cancelled;
         // Цель умерла раньше, чем подействовала тетрадь: отката не будет
         boolean targetGone;
@@ -639,14 +795,15 @@ public class Abilities {
         double progress;
 
         Death(ServerPlayer p, LivingEntity target) {
-            this(p, target, Data.Ability.DEATH_NOTE, 600);
+            this(p, target, Data.Ability.DEATH_NOTE, 600, false);
         }
 
-        Death(ServerPlayer p, LivingEntity target, Data.Ability kind, int cdSeconds) {
+        Death(ServerPlayer p, LivingEntity target, Data.Ability kind, int cdSeconds, boolean up) {
             super(p, 800); // 40 секунд обычного времени
             this.target = target;
             this.kind = kind;
             this.cdSeconds = cdSeconds;
+            this.up = up;
         }
 
         @Override
@@ -670,10 +827,21 @@ public class Abilities {
             progress += isInSlow(target) ? 1.0 / 12 : 1;
         }
 
+        /** Откат в секундах: после улучшения 1500 сек для сильных целей (моб от 600 HP или игрок выше 80 уровня). */
+        int cooldownNow() {
+            if (!up) return cdSeconds;
+            boolean big = target instanceof ServerPlayer v
+                    ? Data.get(v).getInt("level") > Data.UNLOCK[0]
+                    : target.getMaxHealth() >= 600;
+            return big ? 1500 : 600;
+        }
+
         @Override
         void tick() {
+            // Владелец умер: запись сорвана, эффекта не будет
+            if (!owner.isAlive() && !cancelled) cancel();
             realTicks++;
-            if (!target.isAlive() && !targetGone) {
+            if (!onServer(target) && !targetGone) {
                 targetGone = true;
                 progress = life; // запись закончилась без действия тетради
                 if (cooldownSet) clearCooldown();
@@ -681,7 +849,7 @@ public class Abilities {
             if (!cooldownSet && !cancelled && !targetGone && realTicks >= 800) {
                 cooldownSet = true;
                 String cd = "cd" + kind.ordinal();
-                Data.get(owner).putLong(cd, level.getGameTime() + 20L * cdSeconds);
+                Data.get(owner).putLong(cd, level.getGameTime() + 20L * cooldownNow());
                 Net.sync(owner);
             }
             if (age % 20 == 0 && target instanceof ServerPlayer victim) {
@@ -690,31 +858,59 @@ public class Abilities {
             }
         }
 
+        /** Убивает ли тетрадь цель сразу, или она теряет 75% здоровья. */
+        boolean killsTarget() {
+            if (target instanceof ServerPlayer v) {
+                return up || Data.get(v).getInt("level") < Data.UNLOCK[0];
+            }
+            return up ? target.getMaxHealth() <= 1000 : target.getMaxHealth() < 301;
+        }
+
         @Override
         void end() {
+            // Владелец мёртв: тетрадь не действует
+            if (!owner.isAlive() || owner.isRemoved()) return;
             // Отката нет, если запись отменили, цель умерла не от тетради или запись не дописана
-            if (cancelled || targetGone || !done() || !target.isAlive()) return;
+            if (cancelled || targetGone || !done() || !onServer(target)) return;
 
-            // Сильная цель: мобы с 301+ HP и игроки с 80+ уровнем. Слабые умирают сразу.
-            boolean strong = target instanceof ServerPlayer victim
-                    ? Data.get(victim).getInt("level") >= Data.UNLOCK[0]
-                    : target.getMaxHealth() >= 301;
-            // Сильная цель теряет 75% максимального здоровья
-            float left = strong ? target.getHealth() - target.getMaxHealth() * 0.75F : 0;
-            if (left > 0) {
-                target.setHealth(left);
+            // Тетрадь нельзя заблокировать: щит Майнкрафта опускается, щит Годжо не работает
+            target.stopUsingItem();
+            if (killsTarget()) {
+                unblockableKill(target);
             } else {
-                target.hurt(target.damageSources().genericKill(), Float.MAX_VALUE);
+                float left = target.getHealth() - target.getMaxHealth() * 0.75F;
+                if (left > 0) {
+                    target.setHealth(left);
+                } else {
+                    unblockableKill(target);
+                }
             }
+        }
+    }
 
+    /** Цель жива и находится на сервере (загружена в мире и не вышла из игры). */
+    static boolean onServer(LivingEntity t) {
+        return t.isAlive() && !t.isRemoved()
+                && t.level() instanceof ServerLevel sl && sl.getEntity(t.getUUID()) == t;
+    }
+
+    /** Пока true, щит Годжо не отменяет удар (нужно для тетради смерти). */
+    static boolean UNBLOCKABLE;
+
+    static void unblockableKill(LivingEntity t) {
+        UNBLOCKABLE = true;
+        try {
+            t.hurt(t.damageSources().genericKill(), Float.MAX_VALUE);
+        } finally {
+            UNBLOCKABLE = false;
         }
     }
 
     static boolean write(ServerPlayer p, UUID id) {
-        if (!Data.get(p).getCompound("seen").getBoolean(id.toString())) return false;
+        if (!Data.get(p).getCompound("seen").contains(id.toString())) return false;
         for (ServerLevel level : p.server.getAllLevels()) {
             if (level.getEntity(id) instanceof LivingEntity t && canHit(p, t)) {
-                TASKS.add(new Death(p, t));
+                TASKS.add(new Death(p, t, Data.Ability.DEATH_NOTE, 600, Data.ultLevel(Data.get(p), Data.Ability.DEATH_NOTE) >= 1));
                 fx(p, Net.NOTE, p.position(), 1, 60);
                 sound(p, SoundEvents.BOOK_PAGE_TURN, 1, 0.5F);
                 return true;

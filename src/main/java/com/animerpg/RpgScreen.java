@@ -15,7 +15,7 @@ import java.util.Locale;
 public class RpgScreen extends Screen {
     private static final int W = 310, H = 214;
     private static final String[] NAMES = {"Здоровье", "Сила", "Скорость", "Аура"};
-    private static final String[] BONUS = {"+1 HP", "+2% урона", "+1% бега", "+5 Ауры"};
+    private static final String[] BONUS = {"+2 HP", "+3% урона", "+2% бега", "+6 Ауры"};
     private static final int[] COLORS = {0xFFE5484D, 0xFFFF9F1C, 0xFF3DDC97, 0xFF8A5CFF};
 
     private int tab; // 0 — персонаж, 1 — способности
@@ -119,7 +119,7 @@ public class RpgScreen extends Screen {
             g.drawString(font, NAMES[i] + " " + value, rx + 8, ry + 4, 0xFFFFFF);
             g.drawString(font, BONUS[i], rx + 168 - font.width(BONUS[i]), ry + 4, 0x9990B0);
             for (int p = 0; p < Data.STAT_CAP; p++) {
-                g.fill(rx + 8 + p * 6, ry + 16, rx + 12 + p * 6, ry + 20, p < value ? COLORS[i] : 0xFF2A2340);
+                g.fill(rx + 8 + p * 4, ry + 16, rx + 11 + p * 4, ry + 20, p < value ? COLORS[i] : 0xFF2A2340);
             }
             boolean can = points > 0 && value < Data.STAT_CAP;
             boolean hover = can && inside(mouseX, mouseY, rx + 176, ry + 3, 18, 18);

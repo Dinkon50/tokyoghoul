@@ -54,7 +54,9 @@ public class ServerEvents {
             if (now < data.getLong("cd" + a.ordinal())) return;
             data.putFloat("ult", 0);
             data.putLong("ultUntil", now + 320);
-            if (a.cooldown > 0) data.putLong("cd" + a.ordinal(), now + 20L * a.cooldown);
+            // Улучшенный серьёзный удар откатывается быстрее: 600 сек вместо 760
+            int cdSec = a == Data.Ability.SERIOUS_PUNCH && Data.ultLevel(data, a) >= 1 ? 600 : a.cooldown;
+            if (cdSec > 0) data.putLong("cd" + a.ordinal(), now + 20L * cdSec);
             Abilities.ult(p, a);
         } else {
             Data.Ability cast = a;
@@ -69,6 +71,8 @@ public class ServerEvents {
             if (data.getInt("aura") < cast.cost || !Abilities.normal(p, cast)) return;
             spend(data, cast.cost);
             data.putLong("cd" + a.ordinal(), now + 20L * Math.max(a.cooldown, cast.cooldown));
+            // Квирк: после обычной способности на 3 секунды скорость
+            if (Data.passive(p, Data.Ability.QUIRK)) Abilities.effect(p, MobEffects.MOVEMENT_SPEED, 60, 0);
             // Соседи запоминают увиденную технику (для копирования)
             if (a != Data.Ability.COPY) {
                 for (ServerPlayer other : p.serverLevel().players()) {
@@ -157,11 +161,27 @@ public class ServerEvents {
         if (p.tickCount % 10 != 0) return;
         CompoundTag data = Data.get(p);
         Progress.apply(p);
+        // Пассивки экономят голод: у каждой свой процент (редкие — сильнее), всего не больше 50%
+        int savePct = 0;
+        for (int i = 4; i <= 5; i++) {
+            if (Data.unlocked(data, i) && Data.inSlot(data, i) != Data.Ability.NONE) {
+                savePct += Data.passiveSave(Data.inSlot(data, i));
+            }
+        }
+        var food = p.getFoodData();
+        float exhaustion = food.getExhaustionLevel();
+        float last = data.getFloat("lastEx");
+        if (savePct > 0 && exhaustion > last) {
+            float saved = (exhaustion - last) * Math.min(0.5F, savePct / 100F);
+            food.addExhaustion(-saved);
+            exhaustion -= saved;
+        }
+        data.putFloat("lastEx", exhaustion);
         Teachers.onTick(p);
         boolean genius = Data.passive(p, Data.Ability.GENIUS);
         data.putInt("aura", Math.min(Data.maxAura(data), data.getInt("aura") + (genius ? 2 : 1)));
         if (Data.passive(p, Data.Ability.REGEN) && p.tickCount % 40 == 0 && p.getHealth() < p.getMaxHealth() && spend(data, 2)) {
-            p.heal(1.5F);
+            p.heal(2.0F); // регенерация Годжо: 1 сердце каждые 2 секунды за 2 Ауры
         }
         // Вампиризм: на солнце горишь; во время The World солнце не страшно
         if (Data.passive(p, Data.Ability.VAMPIRISM) && isSunny(p) && !Abilities.isWorldActive(p)) {
@@ -169,14 +189,30 @@ public class ServerEvents {
         }
         // Для шейдера серого мира на клиенте
         data.putBoolean("inSlow", Abilities.isInSlow(p));
-        if (Data.passive(p, Data.Ability.SPEED)) Abilities.effect(p, MobEffects.MOVEMENT_SPEED, 30, 2);
+        // Пассивка гуля: скорость (уровень IV) и немного регенерации
+        if (Data.passive(p, Data.Ability.SPEED)) {
+            Abilities.effect(p, MobEffects.MOVEMENT_SPEED, 30, 3);
+            if (p.tickCount % 60 == 0 && p.getHealth() < p.getMaxHealth()) p.heal(0.5F);
+        }
 
         LivingEntity seen = Abilities.look(p, 12);
         if (seen != null) {
             CompoundTag list = data.getCompound("seen");
-            if (list.size() > 100) list = new CompoundTag();
-            if (!list.getBoolean(seen.getUUID().toString())) Teachers.onSee(p, seen);
-            list.putBoolean(seen.getUUID().toString(), true);
+            String key = seen.getUUID().toString();
+            if (!list.contains(key)) Teachers.onSee(p, seen);
+            // Номер последнего раза, когда увидели: по нему потом убираем самых давних
+            long seq = data.getLong("seenSeq") + 1;
+            data.putLong("seenSeq", seq);
+            list.putLong(key, seq);
+            // Храним до 100 целей, самая давняя уходит первой
+            while (list.size() > 100) {
+                String oldest = null;
+                long min = Long.MAX_VALUE;
+                for (String k : list.getAllKeys()) {
+                    if (list.getLong(k) < min) { min = list.getLong(k); oldest = k; }
+                }
+                list.remove(oldest);
+            }
             data.put("seen", list);
             if (genius) {
                 String weak = seen.getMobType() == MobType.UNDEAD ? "Небесная кара"
@@ -212,6 +248,7 @@ public class ServerEvents {
 
     @SubscribeEvent
     public static void attack(LivingAttackEvent event) {
+        if (Abilities.UNBLOCKABLE) return; // тетрадь смерти не блокируется
         if (event.getEntity() instanceof ServerPlayer p && Abilities.find(p, Abilities.Shield.class) != null) {
             event.setCanceled(true);
         }
@@ -226,6 +263,20 @@ public class ServerEvents {
         }
         if (event.getSource().getEntity() instanceof ServerPlayer p && Data.passive(p, Data.Ability.GENIUS)) {
             event.setAmount(event.getAmount() * 1.15F);
+        }
+        // Духовное давление: +10% урона, пока здоровье выше половины
+        if (event.getSource().getEntity() instanceof ServerPlayer p && Data.passive(p, Data.Ability.SPIRIT_PRESSURE)
+                && p.getHealth() > p.getMaxHealth() / 2) {
+            event.setAmount(event.getAmount() * 1.1F);
+        }
+        // Безликий город: враги рядом получают на 30% больше урона от игрока в зоне
+        if (event.getSource().getEntity() instanceof ServerPlayer p && Abilities.find(p, Abilities.FacelessCity.class) != null
+                && event.getEntity().position().distanceTo(p.position()) <= 16) {
+            event.setAmount(event.getAmount() * 1.3F);
+        }
+        // Резиновое тело: -15% урона от ударов (не от снарядов)
+        if (event.getEntity() instanceof ServerPlayer v && Data.passive(v, Data.Ability.GOMU_BODY) && !event.getSource().isProjectile()) {
+            event.setAmount(event.getAmount() * 0.85F);
         }
     }
 
@@ -242,6 +293,10 @@ public class ServerEvents {
             }
             CompoundTag data = Data.get(p);
             data.putLong("combatUntil", now + 200);
+            // Изменчивость: каждый удар восстанавливает 2 Ауры
+            if (Data.passive(p, Data.Ability.MUTABILITY)) {
+                data.putInt("aura", Math.min(Data.maxAura(data), data.getInt("aura") + 2));
+            }
             if (Data.unlocked(data, 0) && now >= data.getLong("ultUntil")) {
                 float gain = Math.min(event.getAmount(), event.getEntity().getHealth()) * 0.5F;
                 // Тетрадь копится в 2,5 раза дольше остальных ульт
@@ -274,6 +329,9 @@ public class ServerEvents {
                 .requires(source -> source.hasPermission(2))
                 .then(learn)
                 .then(teacherCommand())
+                .then(bossCommand())
+                .then(pointsCommand())
+                .then(upgradeCommand())
                 .then(Commands.literal("give").then(targets))
                 .then(Commands.literal("charge").executes(c -> {
                     ServerPlayer p = c.getSource().getPlayerOrException();
@@ -294,6 +352,69 @@ public class ServerEvents {
                             Net.sync(p);
                             return 1;
                         }))));
+    }
+
+    /** /animerpg points <игроки> <число> — выдать бонусные очки прокачки (до 50 всего). */
+    private static LiteralArgumentBuilder<CommandSourceStack> pointsCommand() {
+        return Commands.literal("points").then(Commands.argument("targets", EntityArgument.players())
+                .then(Commands.argument("n", IntegerArgumentType.integer(0, 150)).executes(c -> {
+                    Collection<ServerPlayer> players = EntityArgument.getPlayers(c, "targets");
+                    int n = IntegerArgumentType.getInteger(c, "n");
+                    for (ServerPlayer p : players) {
+                        CompoundTag d = Data.get(p);
+                        d.putInt("bonus", Math.min(Data.BONUS_CAP, d.getInt("bonus") + n));
+                        Net.sync(p);
+                    }
+                    return players.size();
+                })));
+    }
+
+    /** /animerpg bosspoints <игроки> <число> — выдать очки боссов (пока боссов нет). */
+    private static LiteralArgumentBuilder<CommandSourceStack> bossCommand() {
+        return Commands.literal("bosspoints").then(Commands.argument("targets", EntityArgument.players())
+                .then(Commands.argument("n", IntegerArgumentType.integer(0, 10000)).executes(c -> {
+                    Collection<ServerPlayer> players = EntityArgument.getPlayers(c, "targets");
+                    int n = IntegerArgumentType.getInteger(c, "n");
+                    for (ServerPlayer p : players) {
+                        CompoundTag d = Data.get(p);
+                        d.putInt("bossPts", d.getInt("bossPts") + n);
+                        Net.sync(p);
+                    }
+                    return players.size();
+                })));
+    }
+
+    /** /animerpg upgrade <ультимейт> — улучшить ультимейт на один уровень за 3 очка боссов. */
+    private static LiteralArgumentBuilder<CommandSourceStack> upgradeCommand() {
+        LiteralArgumentBuilder<CommandSourceStack> upgrade = Commands.literal("upgrade");
+        for (Data.Ability a : Data.Ability.values()) {
+            if (a.type != Data.Type.ULT) continue;
+            upgrade.then(Commands.literal(a.name().toLowerCase(Locale.ROOT))
+                    .executes(c -> upgrade(c.getSource().getPlayerOrException(), a)));
+        }
+        return upgrade;
+    }
+
+    private static int upgrade(ServerPlayer p, Data.Ability a) {
+        CompoundTag d = Data.get(p);
+        String key = "uLv" + a.ordinal();
+        if (!Data.learned(d, a)) {
+            p.displayClientMessage(Component.literal("Сначала выучи: " + a.title), false);
+            return 0;
+        }
+        if (d.getInt(key) >= 1) {
+            p.displayClientMessage(Component.literal(a.title + " уже улучшена"), false);
+            return 0;
+        }
+        if (d.getInt("bossPts") < Data.UPGRADE_COST) {
+            p.displayClientMessage(Component.literal("Нужно очков боссов: " + Data.UPGRADE_COST + ", есть: " + d.getInt("bossPts")), false);
+            return 0;
+        }
+        d.putInt("bossPts", d.getInt("bossPts") - Data.UPGRADE_COST);
+        d.putInt(key, 1);
+        p.displayClientMessage(Component.literal("Улучшено: " + a.title), false);
+        Net.sync(p);
+        return 1;
     }
 
     /** /animerpg teacher <имя> — поставить учителя на своё место. */
