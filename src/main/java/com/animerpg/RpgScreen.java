@@ -13,7 +13,7 @@ import java.util.Locale;
 
 /** Меню персонажа: уровень, характеристики и ячейки способностей. */
 public class RpgScreen extends Screen {
-    private static final int W = 310, H = 214;
+    private static final int W = 320, H = 250;
     private static final String[] NAMES = {"Здоровье", "Сила", "Скорость", "Аура"};
     private static final String[] BONUS = {"+2 HP", "+3% урона", "+2% бега", "+6 Ауры"};
     private static final int[] COLORS = {0xFFE5484D, 0xFFFF9F1C, 0xFF3DDC97, 0xFF8A5CFF};
@@ -40,13 +40,14 @@ public class RpgScreen extends Screen {
 
     /** Место значка способности в списке: ряд по типу, колонка по порядку. */
     private int[] gridPos(Data.Ability a) {
-        int column = 0;
+        int index = 0;
         for (Data.Ability other : Data.Ability.values()) {
             if (other == a) break;
-            if (other.type == a.type) column++;
+            if (other.type == a.type) index++;
         }
-        int row = a.type == Data.Type.ULT ? 0 : a.type == Data.Type.NORMAL ? 1 : 2;
-        return new int[]{left() + 14 + column * 29, top() + 33 + row * 40};
+        // Ряд вмещает 12 значков, дальше переносится на следующий ряд
+        int base = a.type == Data.Type.ULT ? 33 : a.type == Data.Type.NORMAL ? 73 : 133;
+        return new int[]{left() + 14 + (index % 12) * 24, top() + base + (index / 12) * 24};
     }
 
     private Data.Ability abilityAt(double mx, double my) {
@@ -59,7 +60,7 @@ public class RpgScreen extends Screen {
     }
 
     private int slotAt(double mx, double my) {
-        for (int i = 0; i < 6; i++) if (inside(mx, my, slotX(i), top() + 167, 36, 36)) return i;
+        for (int i = 0; i < 6; i++) if (inside(mx, my, slotX(i), top() + 190, 36, 36)) return i;
         return -1;
     }
 
@@ -145,7 +146,7 @@ public class RpgScreen extends Screen {
         Component tip = null;
         g.drawString(font, "Ультимейты", x + 14, y + 23, 0xFFC83D);
         g.drawString(font, "Обычные", x + 14, y + 63, 0x8A5CFF);
-        g.drawString(font, "Пассивные", x + 14, y + 103, 0x3DDC97);
+        g.drawString(font, "Пассивные", x + 14, y + 123, 0x3DDC97);
         for (Data.Ability a : Data.Ability.values()) {
             if (a == Data.Ability.NONE) continue;
             int[] p = gridPos(a);
@@ -156,14 +157,14 @@ public class RpgScreen extends Screen {
             if (!known) g.fill(p[0], p[1], p[0] + 24, p[1] + 24, 0xD0000000);
             if (hover) tip = Component.literal(a.title + (known ? "" : " (не изучено)") + ": " + a.description());
         }
-        g.drawString(font, "Перетащи в ячейку. ПКМ по ячейке — убрать", x + 14, y + 141, 0x9990B0);
+        g.drawString(font, "Перетащи в ячейку. ПКМ по ячейке — убрать", x + 14, y + 164, 0x9990B0);
         // Ячейки способностей
-        g.drawString(font, "УЛЬТА", x + 14, y + 154, 0xFFC83D);
-        g.drawString(font, "ОБЫЧНЫЕ", slotX(1), y + 154, 0x8A5CFF);
-        g.drawString(font, "ПАССИВНЫЕ", slotX(4), y + 154, 0x3DDC97);
+        g.drawString(font, "УЛЬТА", x + 14, y + 176, 0xFFC83D);
+        g.drawString(font, "ОБЫЧНЫЕ", slotX(1), y + 176, 0x8A5CFF);
+        g.drawString(font, "ПАССИВНЫЕ", slotX(4), y + 176, 0x3DDC97);
         
         for (int i = 0; i < 6; i++) {
-            int sx = slotX(i), sy = y + 167;
+            int sx = slotX(i), sy = y + 190;
             boolean open = Data.unlocked(data, i);
             boolean hover = inside(mouseX, mouseY, sx, sy, 36, 36);
             int color = !open ? 0xFF555555 : i == 0 ? 0xFFFFC83D : i <= 3 ? 0xFF8A5CFF : 0xFF3DDC97;
