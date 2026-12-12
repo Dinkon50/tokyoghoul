@@ -37,6 +37,13 @@ public class ClientFx {
     private static final String[] TITLES = {"НЕОБЪЯТНАЯ БЕЗДНА", "MALEVOLENT SHRINE", "ВРЕМЯ, ОСТАНОВИСЬ", "СЕРЬЁЗНЫЙ УДАР", "СУСАНОО", "ИМЯ ЗАПИСАНО"};
     private static final int[] COLORS = {0x6FB7FF, 0xFF2A2A, 0xFFD76A, 0xFFF2C0, 0xB45CFF, 0xDDDDDD};
 
+    private static int tintTicks;
+
+    /** Красный экран на заданное число тиков. */
+    public static void tint(int ticks) {
+        tintTicks = ticks;
+    }
+
     public static void add(Net.Fx fx) {
         LIVE.add(new Live(fx));
     }
@@ -46,6 +53,7 @@ public class ClientFx {
         Minecraft mc = Minecraft.getInstance();
         if (event.phase != TickEvent.Phase.END || mc.isPaused()) return;
         if (mc.level == null) LIVE.clear();
+        if (tintTicks > 0) tintTicks--;
         LIVE.removeIf(l -> ++l.age >= l.fx.ticks());
     }
 
@@ -93,6 +101,7 @@ public class ClientFx {
     public static void overlay(GuiGraphics g) {
         Minecraft mc = Minecraft.getInstance();
         int w = g.guiWidth(), h = g.guiHeight();
+        if (tintTicks > 0) g.fill(0, 0, w, h, 0xD0B00010);
         for (Live l : LIVE) {
             int type = l.fx.type();
             if (type == Net.SLASH || !near(l)) continue;

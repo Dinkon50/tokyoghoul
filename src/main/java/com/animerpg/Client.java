@@ -39,6 +39,8 @@ public class Client {
     private static final ResourceLocation GRAY = new ResourceLocation(AnimeRpg.ID, "shaders/post/gray.json");
     private static boolean grayOn;
 
+    private static boolean ultWasHeld;
+
     private static final KeyMapping MENU = key("menu", GLFW.GLFW_KEY_B);
     private static final KeyMapping DASH = key("dash", GLFW.GLFW_KEY_H);
     // Номер в массиве = номер ячейки
@@ -80,6 +82,10 @@ public class Client {
             Minecraft mc = Minecraft.getInstance();
             if (event.phase != TickEvent.Phase.END || mc.player == null) return;
             remember(mc);
+            // Отпустили Z: прекращаем вырезание времени
+            boolean ultHeld = USE[0].isDown();
+            if (ultWasHeld && !ultHeld) Net.send(new Net.Release());
+            ultWasHeld = ultHeld;
 
             while (DASH.consumeClick()) Net.send(new Net.Dash());
             doubleJump(mc);

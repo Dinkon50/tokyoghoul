@@ -14,6 +14,10 @@ import net.minecraft.world.effect.MobEffects;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.Mob;
+import net.minecraft.server.MinecraftServer;
+import net.minecraft.sounds.SoundSource;
+import java.util.ArrayDeque;
+import java.util.Deque;
 import net.minecraft.world.entity.decoration.ArmorStand;
 import net.minecraft.world.entity.ai.attributes.AttributeInstance;
 import net.minecraft.world.entity.ai.attributes.AttributeModifier;
@@ -191,8 +195,10 @@ public class Abilities {
             case BITE -> {
                 LivingEntity t = look(p, 3.5);
                 if (t == null) return false;
-                hit(p, t, 9);
-                p.heal(5);
+                // Пассивка гуля (Скорость) усиливает укус: больше урона и лечения
+                boolean ghoul = Data.passive(p, Data.Ability.SPEED);
+                hit(p, t, ghoul ? 14 : 9);
+                p.heal(ghoul ? 7 : 5);
                 particles(p.serverLevel(), ParticleTypes.DAMAGE_INDICATOR, t.getEyePosition(), 12, 0.3, 0.2);
                 sound(p, SoundEvents.PLAYER_ATTACK_CRIT, 1, 0.7F);
             }
@@ -229,6 +235,13 @@ public class Abilities {
                 p.hurtMarked = true;
                 particles(p.serverLevel(), ParticleTypes.EXPLOSION_EMITTER, t.getEyePosition(), 1, 0, 0);
                 sound(p, SoundEvents.GENERIC_EXPLODE, 1.0F, 0.7F);
+            }
+            case BLOOD -> {
+                // Тратит 1 сердце (2 HP) и выпускает кровь
+                if (p.getHealth() <= 2) return false;
+                p.setHealth(p.getHealth() - 2);
+                TASKS.add(new BloodShot(p, Data.passive(p, Data.Ability.BLOOD_BOOST)));
+                sound(p, SoundEvents.SLIME_ATTACK, 1, 0.6F);
             }
             case RASENGAN -> {
                 p.setDeltaMovement(look.x * 1.4, 0.2, look.z * 1.4);
@@ -276,6 +289,189 @@ public class Abilities {
         void tick() {
             owner.setDeltaMovement(direction.x * 0.85, owner.getDeltaMovement().y, direction.z * 0.85);
             owner.hurtMarked = true;
+        }
+    }
+
+    /** История положений и здоровья существ, для вырезания времени. Хранится около 10 секунд. */
+    static class Snap {
+        final long time;
+        final double x, y, z;
+        final float yaw, hp;
+
+        Snap(long time, LivingEntity e) {
+            this.time = time;
+            this.x = e.getX();
+            this.y = e.getY();
+            this.z = e.getZ();
+            this.yaw = e.getYRot();
+            this.hp = e.getHealth();
+        }
+    }
+
+    static final Map<UUID, Deque<Snap>> HISTORY = new HashMap<>();
+
+    /** Каждые 5 тиков записываем всех живых существ рядом с игроками. */
+    static void recordAll(MinecraftServer server) {
+        Set<UUID> done = new HashSet<>();
+        for (ServerLevel level : server.getAllLevels()) {
+            for (ServerPlayer pl : level.players()) {
+                for (LivingEntity e : level.getEntitiesOfClass(LivingEntity.class, new AABB(pl.position(), pl.position()).inflate(40))) {
+                    if (!done.add(e.getUUID())) continue;
+                    Deque<Snap> q = HISTORY.computeIfAbsent(e.getUUID(), k -> new ArrayDeque<>());
+                    q.addLast(new Snap(level.getGameTime(), e));
+                    while (q.size() > 45) q.removeFirst();
+                }
+            }
+        }
+    }
+
+    static Snap nearest(UUID id, long target) {
+        Deque<Snap> q = HISTORY.get(id);
+        if (q == null) return null;
+        Snap best = null;
+        for (Snap s : q) {
+            if (best == null || Math.abs(s.time - target) < Math.abs(best.time - target)) best = s;
+        }
+        return best;
+    }
+
+    /** Вырезание времени: возвращает всех рядом на 10 секунд назад. Владелец меняет только здоровье. */
+    static void rewind(ServerPlayer owner, ServerLevel level) {
+        long target = level.getGameTime() - 200;
+        for (LivingEntity e : level.getEntitiesOfClass(LivingEntity.class, new AABB(owner.position(), owner.position()).inflate(32))) {
+            Snap s = nearest(e.getUUID(), target);
+            if (s == null || !e.isAlive()) continue;
+            if (e == owner) {
+                e.setHealth(Math.min(e.getMaxHealth(), s.hp));
+                continue;
+            }
+            if (e instanceof ServerPlayer sp) {
+                sp.connection.teleport(s.x, s.y, s.z, s.yaw, sp.getXRot());
+            } else {
+                e.setPos(s.x, s.y, s.z);
+                e.setYRot(s.yaw);
+            }
+            e.setHealth(Math.min(e.getMaxHealth(), s.hp));
+            e.setDeltaMovement(Vec3.ZERO);
+        }
+        // Звук только владельцу, остальные ничего не слышат
+        owner.playNotifySound(SoundEvents.BELL_RESONATE, SoundSource.PLAYERS, 1.5F, 0.4F);
+    }
+
+    /** Кровь Дьяволо: летит прямо, попадает в первое существо на пути. */
+    static class BloodShot extends Task {
+        final Vec3 origin, dir;
+        final boolean boost;
+        boolean hit;
+
+        BloodShot(ServerPlayer p, boolean boost) {
+            super(p, 25);
+            this.origin = p.getEyePosition();
+            this.dir = p.getLookAngle().normalize();
+            this.boost = boost;
+        }
+
+        @Override
+        boolean done() {
+            return hit || age >= life;
+        }
+
+        @Override
+        void tick() {
+            Vec3 at = origin.add(dir.scale(age * 0.8));
+            particles(level, ParticleTypes.DAMAGE_INDICATOR, at, 2, 0.1, 0);
+            for (LivingEntity t : around(owner, at, 0.9)) {
+                hit(owner, t, boost ? 6 : 4);
+                effect(t, MobEffects.MOVEMENT_SLOWDOWN, 76, boost ? 2 : 1);
+                effect(t, MobEffects.BLINDNESS, boost ? 100 : 76, 0);
+                if (t instanceof ServerPlayer sp) Net.sendTint(sp, 76);
+                hit = true;
+                return;
+            }
+        }
+    }
+
+    /**
+     * Вырезание времени, как в аниме: на 10 секунд время для всех, кроме владельца, стёрто.
+     * Остальные стоят на месте, а их действия за этот период не происходят.
+     * Владелец действует свободно и сохраняет свой прогресс. После возврата остальные
+     * продолжают с момента активации, с тем здоровьем, которое у них было тогда.
+     */
+    static class CutTime extends Task {
+        private final Map<LivingEntity, Snap> others = new HashMap<>();
+        private boolean released;
+
+        CutTime(ServerPlayer p) {
+            super(p, 1200); // максимум 60 секунд, но обычно кнопку отпускают раньше
+            long now = p.serverLevel().getGameTime();
+            for (LivingEntity e : p.serverLevel().getEntitiesOfClass(LivingEntity.class, new AABB(p.position(), p.position()).inflate(32))) {
+                if (e != p && e.isAlive()) others.put(e, new Snap(now, e));
+            }
+        }
+
+        /** Отпустили кнопку. */
+        void release() {
+            released = true;
+        }
+
+        @Override
+        boolean done() {
+            return released || age >= life;
+        }
+
+        @Override
+        void tick() {
+            // Владелец невидим, но видит всё
+            effect(owner, MobEffects.INVISIBILITY, 40, 0);
+            // Фиолетовые отметки 2x2 блока на местах, где были существа в момент активации (видны только владельцу)
+            if (age % 10 == 0) {
+                for (Snap s : others.values()) drawMark(s.x, s.y, s.z);
+            }
+        }
+
+        /** Фиолетовый контур человека: 1 блок в ширину и 2 в высоту (видно только владельцу). */
+        private void drawMark(double cx, double y, double cz) {
+            double h = 0.5; // половина ширины
+            double[][] corners = {{cx - h, cz - h}, {cx + h, cz - h}, {cx + h, cz + h}, {cx - h, cz + h}};
+            // Вертикальные рёбра
+            for (double[] c : corners) {
+                for (double dy = 0.1; dy <= 2.0; dy += 0.25) {
+                    level.sendParticles(owner, ParticleTypes.WITCH, true, c[0], y + dy, c[1], 1, 0, 0, 0, 0);
+                }
+            }
+            // Верхний и нижний контуры
+            for (double dy : new double[]{0.1, 2.0}) {
+                for (int i = 0; i < 4; i++) {
+                    double[] from = corners[i], to = corners[(i + 1) % 4];
+                    for (double t = 0; t <= 1; t += 0.25) {
+                        level.sendParticles(owner, ParticleTypes.WITCH, true,
+                                from[0] + (to[0] - from[0]) * t, y + dy, from[1] + (to[1] - from[1]) * t, 1, 0, 0, 0, 0);
+                    }
+                }
+            }
+        }
+
+        @Override
+        void end() {
+            owner.removeEffect(MobEffects.INVISIBILITY);
+            for (Map.Entry<LivingEntity, Snap> en : others.entrySet()) {
+                if (en.getKey().isAlive()) restore(en.getKey(), en.getValue());
+            }
+            // Звук только владельцу
+            owner.playNotifySound(SoundEvents.BELL_RESONATE, SoundSource.PLAYERS, 1.5F, 0.4F);
+        }
+
+        /** Возвращает существо к состоянию из момента активации: место и здоровье. */
+        private static void restore(LivingEntity e, Snap s) {
+            if (e instanceof ServerPlayer sp) {
+                if (sp.getX() != s.x || sp.getY() != s.y || sp.getZ() != s.z) {
+                    sp.connection.teleport(s.x, s.y, s.z, s.yaw, sp.getXRot());
+                }
+            } else {
+                e.setPos(s.x, s.y, s.z);
+                e.setYRot(s.yaw);
+            }
+            e.setDeltaMovement(Vec3.ZERO);
         }
     }
 
@@ -550,6 +746,10 @@ public class Abilities {
                 TASKS.add(new Gear5(p));
                 fx(p, Net.PUNCH, p.getEyePosition(), 12, 60);
                 sound(p, SoundEvents.BEACON_ACTIVATE, 2, 1.4F);
+            }
+            case CUT_TIME -> {
+                TASKS.add(new CutTime(p));
+                // Без звука и эффектов: остальные ничего не замечают, владелец видит мир как обычно
             }
             case FULL_POWER -> {
                 LivingEntity t = look(p, 12);

@@ -5,6 +5,8 @@ import net.minecraft.network.FriendlyByteBuf;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.phys.Vec3;
+import net.minecraftforge.fml.DistExecutor;
+import net.minecraftforge.api.distmarker.Dist;
 import net.minecraftforge.network.NetworkRegistry;
 import net.minecraftforge.network.PacketDistributor;
 import net.minecraftforge.network.simple.SimpleChannel;
@@ -13,7 +15,7 @@ public class Net {
     public static final int VOID = 0, SHRINE = 1, TIME = 2, PUNCH = 3, SUSANOO = 4, NOTE = 5, SLASH = 6;
 
     private static final SimpleChannel CHANNEL = NetworkRegistry.newSimpleChannel(
-            new ResourceLocation(AnimeRpg.ID, "main"), () -> "4", "4"::equals, "4"::equals);
+            new ResourceLocation(AnimeRpg.ID, "main"), () -> "6", "6"::equals, "6"::equals);
 
     /** Копия данных игрока на стороне клиента (для экрана). */
     public static CompoundTag client = new CompoundTag();
@@ -24,9 +26,11 @@ public class Net {
     public record Buy(int skill) {}
     public record Dash() {}
     public record Jump() {}
+    public record Release() {}
     public record Upgrade(int stat) {}
     public record Write(java.util.UUID target) {}
     public record Fx(int type, Vec3 pos, Vec3 dir, float radius, int ticks, int caster) {}
+    public record Tint(int ticks) {}
 
     public static void register() {
         CHANNEL.registerMessage(0, Sync.class,
@@ -62,6 +66,20 @@ public class Net {
                 b -> new Dash(),
                 (m, ctx) -> {
                     ctx.get().enqueueWork(() -> Progress.dash(ctx.get().getSender()));
+                    ctx.get().setPacketHandled(true);
+                });
+        CHANNEL.registerMessage(10, Release.class,
+                (m, b) -> {},
+                b -> new Release(),
+                (m, ctx) -> {
+                    ctx.get().enqueueWork(() -> ServerEvents.releaseCut(ctx.get().getSender()));
+                    ctx.get().setPacketHandled(true);
+                });
+        CHANNEL.registerMessage(9, Tint.class,
+                (m, b) -> b.writeInt(m.ticks()),
+                b -> new Tint(b.readInt()),
+                (m, ctx) -> {
+                    ctx.get().enqueueWork(() -> DistExecutor.unsafeRunWhenOn(Dist.CLIENT, () -> () -> ClientFx.tint(m.ticks())));
                     ctx.get().setPacketHandled(true);
                 });
         CHANNEL.registerMessage(8, Jump.class,
@@ -105,6 +123,11 @@ public class Net {
 
     public static void fx(ServerPlayer player, Fx fx) {
         CHANNEL.send(PacketDistributor.DIMENSION.with(() -> player.level().dimension()), fx);
+    }
+
+    /** Красный экран у одного игрока (кровь Дьяволо). */
+    public static void sendTint(ServerPlayer player, int ticks) {
+        CHANNEL.send(PacketDistributor.PLAYER.with(() -> player), new Tint(ticks));
     }
 
     public static void send(Object message) {

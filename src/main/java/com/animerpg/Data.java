@@ -29,7 +29,7 @@ public class Data {
     public static int passiveSave(Ability a) {
         return switch (a) {
             case GENIUS -> 25;
-            case REGEN, VAMPIRISM, SPIRIT_PRESSURE -> 15;
+            case REGEN, VAMPIRISM, SPIRIT_PRESSURE, BLOOD_BOOST -> 15;
             case GOMU_BODY -> 25;
             default -> 10;
         };
@@ -104,7 +104,10 @@ public class Data {
         GEAR5("Гир 5", Type.ULT, 0, 0),
         ONE_FOR_ALL("Один за всех", Type.NORMAL, 6, 25),
         QUIRK("Квирк", Type.PASSIVE, 0, 0),
-        FULL_POWER("Полная мощность", Type.ULT, 0, 0);
+        FULL_POWER("Полная мощность", Type.ULT, 0, 0),
+        BLOOD("Кровь Дьяволо", Type.NORMAL, 20, 0),
+        BLOOD_BOOST("Жажда крови", Type.PASSIVE, 0, 0),
+        CUT_TIME("Вырезание времени", Type.ULT, 0, 0);
 
         public final String title;
         public final Type type;
@@ -147,6 +150,9 @@ public class Data {
                 case ONE_FOR_ALL -> "Мощный удар по цели в прицеле (до 5 блоков), но отдача отбрасывает и тебя.";
                 case QUIRK -> "Пассивка: после обычной способности на 3 секунды получаешь скорость.";
                 case FULL_POWER -> "Ульта: огромный удар по цели в прицеле и отбрасывание всех рядом.";
+                case BLOOD -> "Тратит 1 сердце и выпускает кровь по прямой. Попадание: 4 урона, замедление и на 3,8 сек красный экран и плохое зрение у цели. Откат 20 сек.";
+                case BLOOD_BOOST -> "Пассивка: кровь сильнее. 6 урона, больше замедления и дольше плохое зрение у цели.";
+                case CUT_TIME -> "Ульта: держи Z. Ты невидим и неуязвим, но сам не можешь бить, ломать блоки и применять способности. Отмечены места всех рядом. Отпустишь Z — все резко вернутся на свои места.";
                 case NONE -> "Пустая ячейка.";
             };
         }

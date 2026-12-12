@@ -6,6 +6,7 @@ import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.commands.Commands;
 import net.minecraft.commands.arguments.EntityArgument;
 import net.minecraft.nbt.CompoundTag;
+import net.minecraft.tags.DamageTypeTags;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.sounds.SoundEvents;
@@ -31,8 +32,17 @@ import java.util.UUID;
 
 @Mod.EventBusSubscriber(modid = AnimeRpg.ID)
 public class ServerEvents {
+    /** Отпустили кнопку вырезания времени. */
+    public static void releaseCut(ServerPlayer p) {
+        if (p == null) return;
+        Abilities.CutTime c = Abilities.find(p, Abilities.CutTime.class);
+        if (c != null) c.release();
+    }
+
     public static void use(ServerPlayer p, int slot) {
         if (p == null || slot < 0 || slot > 3 || !p.isAlive() || p.isSpectator() || Abilities.FROZEN.contains(p.getUUID())) return;
+        // Во время вырезания времени способности не работают
+        if (Abilities.find(p, Abilities.CutTime.class) != null) return;
         CompoundTag data = Data.get(p);
         Data.Ability a = Data.inSlot(data, slot);
         if (!Data.unlocked(data, slot) || a == Data.Ability.NONE || a.type != Data.slotType(slot)) return;
@@ -147,7 +157,8 @@ public class ServerEvents {
 
     @SubscribeEvent
     public static void serverTick(TickEvent.ServerTickEvent event) {
-        if (event.phase == TickEvent.Phase.END) Abilities.serverTick();
+        if (event.phase != TickEvent.Phase.END) return;
+        Abilities.serverTick();
     }
 
     @SubscribeEvent
@@ -244,11 +255,24 @@ public class ServerEvents {
     @SubscribeEvent
     public static void frozenAttack(AttackEntityEvent event) {
         if (Abilities.FROZEN.contains(event.getEntity().getUUID())) event.setCanceled(true);
+        // Во время вырезания времени владелец не может бить
+        if (event.getEntity() instanceof ServerPlayer p && Abilities.find(p, Abilities.CutTime.class) != null) event.setCanceled(true);
+    }
+
+    /** Во время вырезания времени владелец не может ломать блоки. */
+    @SubscribeEvent
+    public static void breakBlock(net.minecraftforge.event.level.BlockEvent.BreakEvent event) {
+        if (event.getPlayer() instanceof ServerPlayer p && Abilities.find(p, Abilities.CutTime.class) != null) event.setCanceled(true);
     }
 
     @SubscribeEvent
     public static void attack(LivingAttackEvent event) {
         if (Abilities.UNBLOCKABLE) return; // тетрадь смерти не блокируется
+        // Во время вырезания времени владелец неуязвим
+        if (event.getEntity() instanceof ServerPlayer owner && Abilities.find(owner, Abilities.CutTime.class) != null) {
+            event.setCanceled(true);
+            return;
+        }
         if (event.getEntity() instanceof ServerPlayer p && Abilities.find(p, Abilities.Shield.class) != null) {
             event.setCanceled(true);
         }
@@ -275,7 +299,7 @@ public class ServerEvents {
             event.setAmount(event.getAmount() * 1.3F);
         }
         // Резиновое тело: -15% урона от ударов (не от снарядов)
-        if (event.getEntity() instanceof ServerPlayer v && Data.passive(v, Data.Ability.GOMU_BODY) && !event.getSource().isProjectile()) {
+        if (event.getEntity() instanceof ServerPlayer v && Data.passive(v, Data.Ability.GOMU_BODY) && !event.getSource().is(DamageTypeTags.IS_PROJECTILE)) {
             event.setAmount(event.getAmount() * 0.85F);
         }
     }
