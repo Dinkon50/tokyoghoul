@@ -117,11 +117,12 @@ public class RpgScreen extends Screen {
             int value = data.getInt("stat" + i);
             frame(g, rx, ry, 200, 24, 0xFF332850);
             g.fill(rx, ry, rx + 3, ry + 24, COLORS[i]);
-            g.drawString(font, NAMES[i] + " " + value, rx + 8, ry + 4, 0xFFFFFF);
-            g.drawString(font, BONUS[i], rx + 168 - font.width(BONUS[i]), ry + 4, 0x9990B0);
-            for (int p = 0; p < Data.STAT_CAP; p++) {
-                g.fill(rx + 8 + p * 4, ry + 16, rx + 11 + p * 4, ry + 20, p < value ? COLORS[i] : 0xFF2A2340);
-            }
+            g.drawString(font, NAMES[i] + "  " + value + "/" + Data.STAT_CAP, rx + 8, ry + 4, 0xFFFFFF);
+            g.drawString(font, BONUS[i], rx + 166 - font.width(BONUS[i]), ry + 4, 0x9990B0);
+            // Полоса: плавная заливка цветом характеристики, пустая часть тёмная
+            int barW = 160, filled = barW * value / Data.STAT_CAP;
+            g.fill(rx + 8, ry + 16, rx + 8 + barW, ry + 20, 0xFF2A2340);
+            if (filled > 0) g.fillGradient(rx + 8, ry + 16, rx + 8 + filled, ry + 20, COLORS[i], 0xFFFFFFFF);
             boolean can = points > 0 && value < Data.STAT_CAP;
             boolean hover = can && inside(mouseX, mouseY, rx + 176, ry + 3, 18, 18);
             frame(g, rx + 176, ry + 3, 18, 18, hover ? 0xFFFFFFFF : can ? COLORS[i] : 0xFF444444);

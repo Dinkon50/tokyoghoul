@@ -89,7 +89,16 @@ public class ClientFx {
     }
 
     @SubscribeEvent
+    /** Обычный угол обзора, запомненный вне области замедления. */
+    private static float normalFov = -1;
+
     public static void fov(ViewportEvent.ComputeFov event) {
+        // В области замедления Л угол обзора не меняется: иначе замедление выглядит как приближение камеры
+        if (Net.client.getBoolean("inSlow")) {
+            if (normalFov > 0) event.setFOV(normalFov);
+        } else {
+            normalFov = (float) event.getFOV();
+        }
         for (Live l : LIVE) {
             if (!near(l)) continue;
             if (l.fx.type() == Net.PUNCH && l.age < 30) event.setFOV(event.getFOV() * (1 - 0.3 * l.age / 30));
